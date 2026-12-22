@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 
 from database import employees, initialize_database, load_day, save_day, save_employee
+from finance import DAY_NAMES, MONTH_NAMES, TRANSFER_UNBOOKED, build_report
 
 st.set_page_config(page_title="Rekap laundry")
 st.title("Rekap laundry")
@@ -13,6 +14,74 @@ try:
     initialize_database()
 except (OSError, sqlite3.Error):
     st.error("Database lokal tidak dapat disiapkan. Periksa izin folder aplikasi.")
+    st.stop()
+
+def rupiah(amount: int) -> str:
+    return f"Rp{amount:,.0f}".replace(",", ".")
+
+
+def human_date(date_str: str) -> str:
+    value = date.fromisoformat(date_str)
+    return f"{DAY_NAMES[value.weekday()]}, {value.day} {MONTH_NAMES[value.month - 1]} {value.year}"
+
+
+page = st.sidebar.radio("Menu", ["Input harian", "Pengaturan karyawan", "Rekap"])
+
+if page == "Rekap":
+    st.header("Rekap gaji dan buku kas")
+    st.caption("Tahap 4: gaji otomatis, buku kas, transfer mingguan pada Sabtu, saldo mingguan, dan saldo berjalan.")
+    report = build_report()
+    weeks = report["weeks"]
+    if not weeks:
+        st.info("Belum ada data harian. Tambahkan lewat menu Input harian.")
+    else:
+        total_cash = sum(day["cash"] for week in weeks for day in week["days"])
+        total_wage = sum(day["wage"] for week in weeks for day in week["days"])
+        total_shopping = sum(day["shopping"] for week in weeks for day in week["days"])
+        columns = st.columns(4)
+        columns[0].metric("Omzet cash", rupiah(total_cash))
+        columns[1].metric("Total gaji", rupiah(total_wage))
+        columns[2].metric("Total belanja", rupiah(total_shopping))
+        columns[3].metric("Saldo berjalan", rupiah(report["running_balance"]))
+
+        for week in weeks:
+            label = f"{human_date(week['start'])} – {human_date(week['end'])}"
+            title = f"Minggu {label} · saldo akhir {rupiah(week['closing'])}"
+            with st.expander(title, expanded=True):
+                if week["booked"]:
+                    st.write(f"Transfer mingguan dibukukan pada Sabtu: **{rupiah(week['transfer'])}**.")
+                else:
+                    st.write(f"Belum ada Sabtu pada minggu ini; transfer **{TRANSFER_UNBOOKED}** dan belum menambah saldo kas.")
+                rows = []
+                for day in week["days"]:
+                    note = "" if day["booked_transfer"] == 0 else f"+{rupiah(day['booked_transfer'])} transfer"
+                    if day["unbooked_transfer"]:
+                        note = f"{rupiah(day['unbooked_transfer'])} {TRANSFER_UNBOOKED}"
+                    rows.append(
+                        {
+                            "Tanggal": human_date(day["date"]),
+                            "Omzet cash": rupiah(day["cash"]),
+                            "Transfer": rupiah(day["transfer"]),
+                            "Gaji": rupiah(day["wage"]),
+                            "Belanja": rupiah(day["shopping"]),
+                            "Masuk": rupiah(day["income"]),
+                            "Keluar": rupiah(day["expense"]),
+                            "Saldo minggu": rupiah(day["week_balance"]),
+                            "Saldo berjalan": rupiah(day["running"]),
+                            "Keterangan": note,
+                        }
+                    )
+                st.dataframe(rows, hide_index=True)
+                for day in week["days"]:
+                    if day["staff"]:
+                        parts = ", ".join(
+                            f"{s['name']} {s['minutes']} menit × {rupiah(s['rate'])} = {rupiah(s['wage'])}"
+                            for s in day["staff"]
+                        )
+                        st.markdown(f"**{human_date(day['date'])}** — gaji {rupiah(day['wage'])} ({parts})")
+                    else:
+                        st.markdown(f"**{human_date(day['date'])}** — gaji {rupiah(day['wage'])} (tidak ada jam kerja)")
+        st.caption("Impor historis, ekspor Excel, dan backup belum tersedia (tahap 6).")
     st.stop()
 
 page = st.sidebar.radio("Menu", ["Input harian", "Pengaturan karyawan"])
@@ -94,4 +163,4 @@ else:
             st.success("Data harian tersimpan.")
         except (ValueError, sqlite3.Error) as exc:
             st.error(f"Data tidak disimpan: {exc}")
-    st.caption("Perhitungan gaji, buku kas, impor, ekspor, dan backup belum tersedia pada tahap ini.")
+    st.caption("Perhitungan gaji dan buku kas tersedia di menu Rekap. Impor, ekspor, dan backup belum tersedia.")

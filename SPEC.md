@@ -1,6 +1,6 @@
 # Spesifikasi dashboard rekap harian laundry
 
-Dokumen ini mencatat kebutuhan dan keputusan pemilik. Tahap 3 telah disetujui; berhenti setelah tahap 3 untuk menunggu persetujuan tahap berikutnya.
+Dokumen ini mencatat kebutuhan dan keputusan pemilik. Tahap 3 telah disetujui; tahap 4 sudah dikerjakan dan menunggu persetujuan sebelum tahap berikutnya.
 
 ## Tujuan dan teknologi
 
@@ -59,4 +59,4 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 5. Buat dashboard dan tampilan rekap yang mudah dipahami, sesuai keputusan yang disepakati.
 6. Tambahkan impor historis dengan pratinjau dan pencegahan duplikasi, ekspor Excel, dan backup database; uji perhitungan dan lengkapi petunjuk.
 
-**Status: tahap 3 disetujui; berhenti setelah tahap 3 dan tunggu persetujuan sebelum tahap 4.**
+**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan sebelum tahap 5.**
