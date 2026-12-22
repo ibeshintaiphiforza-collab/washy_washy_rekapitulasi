@@ -1,0 +1,89 @@
+# Tema "Washy Washy Laundry" - gelap biru tua dengan aksen cyan dan ungu.
+# Berkas ini hanya mengatur tampilan; tidak memengaruhi perhitungan, database,
+# impor, maupun ekspor.
+
+[theme]
+base = "dark"
+
+# Aksen cyan sebagai warna utama, ungu sebagai aksen pendukung.
+primaryColor = "#22D3EE"
+backgroundColor = "#070C1B"
+secondaryBackgroundColor = "#111A33"
+codeBackgroundColor = "#0B1226"
+textColor = "#E8EEFF"
+linkColor = "#7DD3FC"
+borderColor = "#24314F"
+codeTextColor = "#A5C8F5"
+
+showWidgetBorder = true
+showSidebarBorder = true
+baseRadius = "14px"
+buttonRadius = "12px"
+
+# Tipografi: Inter, ukuran dasar 16px agar nyaman dibaca.
+font = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "'Inter':https://fonts.googleapis.com/css2?family=Inter:wght@600;700;800&display=swap"
+codeFont = "'JetBrains Mono':https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap"
+baseFontSize = 16
+baseFontWeight = 400
+codeFontSize = "14px"
+headingFontSizes = ["34px", "26px", "21px", "18px", "16px", "14px"]
+headingFontWeights = [800, 700, 700, 600, 600, 600]
+linkUnderline = false
+
+# Warna status agar angka untung/rugi mudah dibedakan.
+greenColor = "#34D399"
+redColor = "#FB7185"
+yellowColor = "#FBBF24"
+orangeColor = "#FB923C"
+blueColor = "#38BDF8"
+violetColor = "#A78BFA"
+grayColor = "#94A3B8"
+
+# Warna grafik: cyan, ungu, dan hijau agar kontras di latar gelap.
+chartCategoricalColors = [
+    "#22D3EE",
+    "#A78BFA",
+    "#34D399",
+    "#FBBF24",
+    "#FB7185",
+    "#38BDF8",
+    "#F472B6",
+    "#94A3B8",
+]
+
+# Gradasi untuk peta panas (biru tua ke cyan terang).
+chartSequentialColors = [
+    "#0B1226",
+    "#112047",
+    "#15306B",
+    "#154B8F",
+    "#1268AE",
+    "#0E86C4",
+    "#17A3D4",
+    "#22D3EE",
+    "#67E8F9",
+    "#A5F3FC",
+]
+
+# Tabel: header gelap dengan teks terang.
+dataframeBorderColor = "#24314F"
+dataframeHeaderBackgroundColor = "#16213D"
+dataframeHeaderTextColor = "#E8EEFF"
+
+paddingTop = "3rem"
+paddingBottom = "3rem"
+metricValueFontSize = "1.9rem"
+metricValueFontWeight = 700
+
+# Sidebar senada dengan latar utama, tetap kontras dengan halaman.
+[theme.sidebar]
+backgroundColor = "#0A1122"
+secondaryBackgroundColor = "#151F3C"
+codeBackgroundColor = "#0B1226"
+textColor = "#E8EEFF"
+borderColor = "#24314F"
+primaryColor = "#22D3EE"
+linkColor = "#7DD3FC"
+paddingTop = "2rem"
+paddingBottom = "2rem"

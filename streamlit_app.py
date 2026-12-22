@@ -18,8 +18,115 @@ from finance import (
 )
 from report_export import backup_database, build_workbook, transfer_note
 
-st.set_page_config(page_title="Rekap laundry", page_icon="🧺", layout="wide")
-st.title("Rekap laundry")
+st.set_page_config(
+    page_title="Washy Washy Laundry",
+    page_icon=":material/local_laundry_service:",
+    layout="wide",
+)
+
+MENU = [
+    ("Rekap", ":material/insights:"),
+    ("Input harian", ":material/edit_note:"),
+    ("Karyawan", ":material/group:"),
+    ("Impor Excel", ":material/upload_file:"),
+    ("Ekspor & backup", ":material/download:"),
+]
+
+APP_CSS = """
+/* Latar gelap biru tua dengan dua sorotan cyan dan ungu. */
+.stApp {
+  background:
+    radial-gradient(1100px 520px at 10% -10%, rgba(34, 211, 238, 0.16), transparent 62%),
+    radial-gradient(900px 480px at 95% 2%, rgba(167, 139, 250, 0.15), transparent 60%),
+    #070C1B;
+}
+.stAppHeader { background: transparent; }
+
+/* Tombol menu besar di sidebar. */
+.st-key-nav button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 0.6rem;
+  min-height: 3rem;
+  padding: 0.6rem 0.9rem;
+  font-size: 1rem;
+  font-weight: 600;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(21, 31, 60, 0.6);
+  color: #DCE6FF;
+  box-shadow: none;
+}
+.st-key-nav button:hover {
+  border-color: rgba(34, 211, 238, 0.6);
+  background: rgba(28, 41, 78, 0.85);
+  color: #FFFFFF;
+}
+/* Menu aktif menyala dengan aksen cyan dan ungu. */
+.st-key-nav [class*="st-key-nav-on-"] button {
+  background: linear-gradient(90deg, rgba(34, 211, 238, 0.34), rgba(167, 139, 250, 0.3));
+  border-color: rgba(34, 211, 238, 0.9);
+  color: #FFFFFF;
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.4), 0 0 20px rgba(34, 211, 238, 0.35);
+}
+
+/* Kartu angka bercahaya. */
+[class*="st-key-card-"] {
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 16px;
+  background: linear-gradient(160deg, rgba(21, 31, 60, 0.95), rgba(11, 18, 38, 0.9));
+  box-shadow: 0 0 22px rgba(34, 211, 238, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  padding: 0.85rem 1rem;
+}
+[class*="st-key-card-"] p { margin-bottom: 0; }
+
+/* Saldo berjalan dibuat paling menonjol. */
+[class*="st-key-card-"][class*="-hero"] {
+  border-color: rgba(34, 211, 238, 0.75);
+  background: linear-gradient(120deg, rgba(34, 211, 238, 0.22), rgba(167, 139, 250, 0.2) 55%, rgba(11, 18, 38, 0.95));
+  box-shadow: 0 0 34px rgba(34, 211, 238, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  padding: 1.1rem 1.3rem;
+}
+.ww-hero-label {
+  margin: 0 0 0.2rem 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #A5F3FC;
+}
+.ww-hero-value {
+  margin: 0;
+  font-size: 2.6rem;
+  font-weight: 800;
+  line-height: 1.15;
+  color: #FFFFFF;
+  text-shadow: 0 0 22px rgba(34, 211, 238, 0.45);
+}
+
+/* Kelompok isian pada halaman input. */
+[class*="st-key-group-"] {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 16px;
+  background: rgba(17, 26, 51, 0.55);
+  padding: 0.9rem 1.1rem 0.4rem 1.1rem;
+}
+
+/* Tombol simpan besar dan jelas. */
+.st-key-save-daily button {
+  min-height: 3.2rem;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+/* Ukuran teks nyaman pada layar kecil. */
+@media (max-width: 900px) {
+  .ww-hero-value { font-size: 2rem; }
+}
+"""
+
+st.html("<style>" + APP_CSS + "</style>")
 
 try:
     initialize_database()
@@ -27,16 +134,57 @@ except (OSError, sqlite3.Error):
     st.error("Database lokal tidak dapat disiapkan. Periksa izin folder aplikasi.")
     st.stop()
 
+st.title("Washy Washy Laundry")
 
-MENU = ["Input harian", "Pengaturan karyawan", "Rekap", "Impor Excel", "Ekspor & backup"]
-page = st.sidebar.radio("Menu", MENU)
+
+def _slug(text: str) -> str:
+    """Ubah judul menjadi bagian nama kelas CSS yang aman."""
+    cleaned = "".join(ch.lower() if ch.isalnum() else "-" for ch in text)
+    return "-".join(part for part in cleaned.split("-") if part)
+
+
+def _go(target: str) -> None:
+    st.session_state["page"] = target
+
+
+if "page" not in st.session_state:
+    st.session_state["page"] = "Rekap"
+
+with st.sidebar:
+    st.caption("MENU")
+    with st.container(key="nav"):
+        for _name, _icon in MENU:
+            _active = st.session_state["page"] == _name
+            st.button(
+                _name,
+                key=f"nav-{'on' if _active else 'off'}-{_slug(_name)}",
+                icon=_icon,
+                type="primary" if _active else "secondary",
+                on_click=_go,
+                args=(_name,),
+                width="stretch",
+            )
+
+page = st.session_state["page"]
+
+
+def _metric_card(label: str, value: str, *, hero: bool = False, columns=None) -> None:
+    """Tampilkan satu angka dalam kartu bercahaya."""
+    target = columns if columns is not None else st
+    with target.container(key=f"card-{_slug(label)}" + ("-hero" if hero else "")):
+        if hero:
+            st.html(
+                f'<p class="ww-hero-label">{label}</p><p class="ww-hero-value">{value}</p>'
+            )
+        else:
+            st.metric(label, value, border=False)
 
 
 def _metrics(items: list[tuple[str, str]], columns: int = 4) -> None:
     """Tampilkan deretan kartu angka; sisanya dirapikan dalam baris berikutnya."""
     row = st.columns(columns)
     for index, (label, value) in enumerate(items):
-        row[index % columns].metric(label, value)
+        _metric_card(label, value, columns=row[index % columns])
 
 
 def _daily_frame(week: dict) -> list[dict]:
@@ -60,7 +208,7 @@ def _daily_frame(week: dict) -> list[dict]:
 
 
 def _chart(weeks: list[dict]) -> None:
-    """Grafik batang omzet masuk dibanding pengeluaran per hari."""
+    """Grafik batang interaktif omzet masuk dibanding pengeluaran per hari."""
     records = [
         {
             "Tanggal": short_date(day["date"]),
@@ -75,7 +223,42 @@ def _chart(weeks: list[dict]) -> None:
     if not records:
         return
     frame = pd.DataFrame(records).set_index("Tanggal")
-    st.bar_chart(frame, height=340, color=["#2E7D32", "#1565C0", "#C62828", "#EF6C00"])
+    spec = {
+        "title": {"show": False},
+        "color": ["#22D3EE", "#A78BFA", "#FB7185", "#FBBF24"],
+        "tooltip": {
+            "trigger": "axis",
+            "backgroundColor": "rgba(11, 18, 38, 0.95)",
+            "borderColor": "#24314F",
+            "textStyle": {"color": "#E8EEFF"},
+            "formatter": "{b}<br/>{a}: Rp {c}",
+        },
+        "legend": {"top": 0, "textStyle": {"color": "#CBD5E1"}},
+        "grid": {"left": 12, "right": 16, "top": 48, "bottom": 8, "containLabel": True},
+        "xAxis": {
+            "type": "category",
+            "data": [str(value) for value in frame.index],
+            "axisLabel": {"color": "#94A3B8"},
+            "axisLine": {"lineStyle": {"color": "#24314F"}},
+        },
+        "yAxis": {
+            "type": "value",
+            "name": "Rupiah",
+            "nameTextStyle": {"color": "#94A3B8"},
+            "axisLabel": {"color": "#94A3B8"},
+            "splitLine": {"lineStyle": {"color": "rgba(36, 49, 79, 0.6)"}},
+        },
+        "series": [
+            {
+                "name": column,
+                "type": "bar",
+                "data": [int(value) for value in frame[column]],
+                "emphasis": {"focus": "series"},
+            }
+            for column in frame.columns
+        ],
+    }
+    st.echarts_chart(spec, height=360, key="chart-omzet")
     st.caption("Omzet cash dan transfer sebagai pemasukan; gaji dan belanja sebagai pengeluaran.")
 
 
@@ -107,6 +290,8 @@ if page == "Rekap":
     closing = sum(week["closing"] for week in chosen)
     running = chosen[-1]["running"]
 
+    _metric_card("Saldo berjalan", rupiah(running), hero=True)
+    st.write("")
     _metrics(
         [
             ("Omzet cash", rupiah(cash)),
@@ -114,9 +299,9 @@ if page == "Rekap":
             ("Total gaji", rupiah(wage_total)),
             ("Total belanja", rupiah(shopping)),
             ("Saldo minggu", rupiah(closing)),
-            ("Saldo berjalan", rupiah(running)),
             ("Transfer belum dibukukan", rupiah(unbooked) if unbooked else "—"),
-        ]
+        ],
+        columns=3,
     )
     if choice == "semua":
         st.caption(f"Saldo berjalan pada data terakhir ({human_date(chosen[-1]['days'][-1]['date'])}): **{rupiah(running)}**.")
@@ -367,8 +552,8 @@ if page == "Ekspor & backup":
         )
     st.stop()
 
-if page == "Pengaturan karyawan":
-    st.header("Pengaturan karyawan")
+if page == "Karyawan":
+    st.header("Karyawan")
     options = {row["id"]: f'{row["name"]} (#{row["id"]})' for row in people}
     selected = st.selectbox("Karyawan", [None, *options], format_func=lambda x: options.get(x, "Tambah karyawan"))
     person = next((row for row in people if row["id"] == selected), None)
@@ -393,25 +578,33 @@ else:
         st.info("Data tanggal ini sudah ada. Menyimpan akan mengganti data tanggal ini.")
     visible_people = [p for p in people if p["active"] or p["id"] in saved_shifts]
     with st.form(f"daily-{date_key}"):
-        cash = st.number_input("Omzet cash (Rp)", min_value=0, step=1000, value=entry["cash"] if entry else 0)
-        transfer = st.number_input("Omzet transfer (Rp)", min_value=0, step=1000, value=entry["transfer"] if entry else 0)
-        st.subheader("Belanja")
-        expense_data = pd.DataFrame({"description": pd.Series([row['description'] for row in saved_expenses], dtype="string"),
-                                     "amount": pd.Series([row['amount'] for row in saved_expenses], dtype="Int64")})
-        edited = st.data_editor(expense_data, num_rows="dynamic", hide_index=True, key=f"expenses-{date_key}",
-                                column_config={"description": "Keterangan", "amount": st.column_config.NumberColumn("Nominal (Rp)", min_value=1, step=1, format="%d")}, alt="Daftar belanja")
-        st.subheader("Jam kerja")
-        st.caption("Isi HH:MM. Kosong atau 00:00 untuk kedua jam berarti libur; isi keduanya jika bekerja.")
-        shift_inputs = []
-        for person in visible_people:
-            old = saved_shifts.get(person["id"])
-            label = person["name"] + (" (nonaktif)" if not person["active"] else "")
-            st.markdown(f"**{label}**")
-            arrival = st.text_input(f"Jam datang — {label}", value=old["arrival"] or "" if old else "", key=f"in-{date_key}-{person['id']}")
-            departure = st.text_input(f"Jam pulang — {label}", value=old["departure"] or "" if old else "", key=f"out-{date_key}-{person['id']}")
-            shift_inputs.append((person, old, arrival.strip(), departure.strip()))
-        overnight = st.checkbox("Saya mengonfirmasi jam pulang yang lebih awal berarti shift melewati tengah malam")
-        submitted = st.form_submit_button("Simpan data harian")
+        with st.container(key="group-omzet"):
+            st.subheader("Omzet")
+            st.caption("Isi omzet yang benar-benar diterima pada tanggal ini.")
+            cash = st.number_input("Omzet cash (Rp)", min_value=0, step=1000, value=entry["cash"] if entry else 0)
+            transfer = st.number_input("Omzet transfer (Rp)", min_value=0, step=1000, value=entry["transfer"] if entry else 0)
+        with st.container(key="group-belanja"):
+            st.subheader("Belanja")
+            st.caption("Tambahkan baris sesuai kebutuhan. Kosongkan bila tidak ada belanja.")
+            expense_data = pd.DataFrame({"description": pd.Series([row['description'] for row in saved_expenses], dtype="string"),
+                                         "amount": pd.Series([row['amount'] for row in saved_expenses], dtype="Int64")})
+            edited = st.data_editor(expense_data, num_rows="dynamic", hide_index=True, key=f"expenses-{date_key}",
+                                    column_config={"description": "Keterangan", "amount": st.column_config.NumberColumn("Nominal (Rp)", min_value=1, step=1, format="%d")}, alt="Daftar belanja")
+        with st.container(key="group-jam"):
+            st.subheader("Jam kerja")
+            st.caption("Isi HH:MM. Kosong atau 00:00 untuk kedua jam berarti libur; isi keduanya jika bekerja.")
+            shift_inputs = []
+            for person in visible_people:
+                old = saved_shifts.get(person["id"])
+                label = person["name"] + (" (nonaktif)" if not person["active"] else "")
+                st.markdown(f"**{label}**")
+                arrival = st.text_input(f"Jam datang — {label}", value=old["arrival"] or "" if old else "", key=f"in-{date_key}-{person['id']}")
+                departure = st.text_input(f"Jam pulang — {label}", value=old["departure"] or "" if old else "", key=f"out-{date_key}-{person['id']}")
+                shift_inputs.append((person, old, arrival.strip(), departure.strip()))
+            overnight = st.checkbox("Saya mengonfirmasi jam pulang yang lebih awal berarti shift melewati tengah malam")
+        st.write("")
+        with st.container(key="save-daily"):
+            submitted = st.form_submit_button("Simpan data harian", type="primary", icon=":material/save:", width="stretch")
     if submitted:
         try:
             expense_rows = []

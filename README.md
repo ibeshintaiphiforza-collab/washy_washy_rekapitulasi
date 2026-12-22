@@ -2,12 +2,20 @@
 
 Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji dan buku kas. Tahap 5 menambahkan tampilan rekap per minggu pada menu **Rekap**, tahap 6 menambahkan menu **Impor Excel**, dan tahap 7 menambahkan menu **Ekspor & backup**.
 
+## Tampilan
+
+Tampilan memakai tema gelap biru tua dengan aksen cyan dan ungu. Pengaturannya ada di `.streamlit/config.toml` (warna, huruf, dan ukuran) ditambah CSS di dalam `streamlit_app.py`. Semua itu hanya mengatur tampilan; perhitungan, database, impor, dan ekspor tidak berubah.
+
+Menu di sidebar berupa tombol besar berikon: **Rekap**, **Input harian**, **Karyawan**, **Impor Excel**, dan **Ekspor & backup**. Menu yang sedang dibuka menyala. Halaman **Rekap** menampilkan saldo berjalan paling menonjol, kartu ringkasan, grafik interaktif, dan tabel. Halaman **Input harian** mengelompokkan omzet, belanja, dan jam kerja.
+
+Setelah mengubah `.streamlit/config.toml` atau berkas Python, hentikan aplikasi dengan `Ctrl+C` lalu jalankan ulang `python -m streamlit run streamlit_app.py` agar tema baru terbaca.
+
 ## Cara mencoba di Windows
 
 1. Pasang Python jika belum tersedia, lalu buka terminal di folder proyek ini.
 2. Jalankan `python -m pip install -r requirements.txt`.
 3. Jalankan `python -m streamlit run streamlit_app.py`. Buka alamat lokal yang ditampilkan di terminal jika browser tidak terbuka otomatis.
-4. Buka **Pengaturan karyawan**, tambahkan nama dan tarif, lalu simpan. Pilih karyawan untuk mengubah nama, tarif, atau status aktif.
+4. Buka **Karyawan**, tambahkan nama dan tarif, lalu simpan. Pilih karyawan untuk mengubah nama, tarif, atau status aktif.
 5. Buka **Input harian**, pilih tanggal, isi omzet dan belanja, lalu isi kedua jam kerja atau kosongkan keduanya untuk libur. Konfirmasi jika jam pulang lebih awal daripada jam datang. Simpan dan pilih tanggal itu kembali untuk memeriksa data. Menyimpan ulang mengganti data tanggal tersebut.
 6. Buka **Rekap** untuk memilih minggu (Minggu–Sabtu) dan melihat ringkasan omzet cash, transfer, gaji, belanja, saldo minggu, saldo berjalan, dan transfer belum dibukukan, lengkap dengan tabel harian, gaji per karyawan, dan grafik omzet dibanding pengeluaran. Gaji dihitung dari jam kerja dikali tarif per jam (dibulatkan ke rupiah terdekat). Sebelum Sabtu, omzet transfer ditampilkan sebagai `Transfer belum dibukukan` dan belum menambah saldo kas.
 7. Buka **Impor Excel** untuk memuat rekap lama dari berkas Excel. Unggah berkas, periksa pratinjau beserta masalah yang ditemukan, lalu tekan tombol konfirmasi untuk menyimpan. Data baru tidak disimpan sebelum tombol itu ditekan.
@@ -26,7 +34,7 @@ Perilaku impor:
 
 - Gaji dihitung ulang dari jam kerja dan tarif karyawan, bukan dari kolom gaji Excel. Selisih dengan angka Excel dilaporkan sebagai catatan.
 - Tanggal yang sudah ada di database ditandai dan dilewati secara bawaan. Pilih tanggal pada kotak **Ganti data tanggal yang sudah ada** bila ingin menimpanya.
-- Nama karyawan yang sudah ada dipakai kembali; karyawan baru dibuat dengan tarif awal Rp6.000 per jam dan dapat diubah di menu Pengaturan karyawan.
+- Nama karyawan yang sudah ada dipakai kembali; karyawan baru dibuat dengan tarif awal Rp6.000 per jam dan dapat diubah di menu **Karyawan**.
 - Database dicadangkan lebih dahulu ke `data\backup\` sebelum penyimpanan, dan lokasi cadangan ditampilkan setelah impor selesai.
 - Mengimpor ulang berkas yang sama tidak menggandakan data.
 
