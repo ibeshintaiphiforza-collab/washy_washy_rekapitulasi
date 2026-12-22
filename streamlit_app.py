@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 
 from database import employees, initialize_database, load_day, save_day, save_employee
+from excel_import import WARNING, apply_import, build_preview, read_workbook
 from finance import DAY_NAMES, MONTH_NAMES, TRANSFER_UNBOOKED, build_report
 
 st.set_page_config(page_title="Rekap laundry")
@@ -25,7 +26,8 @@ def human_date(date_str: str) -> str:
     return f"{DAY_NAMES[value.weekday()]}, {value.day} {MONTH_NAMES[value.month - 1]} {value.year}"
 
 
-page = st.sidebar.radio("Menu", ["Input harian", "Pengaturan karyawan", "Rekap"])
+MENU = ["Input harian", "Pengaturan karyawan", "Rekap", "Impor Excel"]
+page = st.sidebar.radio("Menu", MENU)
 
 if page == "Rekap":
     st.header("Rekap gaji dan buku kas")
@@ -81,11 +83,137 @@ if page == "Rekap":
                         st.markdown(f"**{human_date(day['date'])}** — gaji {rupiah(day['wage'])} ({parts})")
                     else:
                         st.markdown(f"**{human_date(day['date'])}** — gaji {rupiah(day['wage'])} (tidak ada jam kerja)")
-        st.caption("Impor historis, ekspor Excel, dan backup belum tersedia (tahap 6).")
+        st.caption("Impor Excel tersedia di menu Impor Excel. Ekspor Excel dan backup manual belum tersedia.")
     st.stop()
 
-page = st.sidebar.radio("Menu", ["Input harian", "Pengaturan karyawan"])
 people = employees()
+
+if page == "Impor Excel":
+    st.header("Impor Excel")
+    st.caption(
+        "Unggah berkas Excel rekap. Omzet cash dan transfer dibaca dari lembar CASHatauTF, jam kerja dari "
+        "lembar GAJI, dan belanja dari lembar MINGGU. Gaji dan omzet tidak diambil dari buku kas agar tidak "
+        "terhitung dua kali. Berkas Excel hanya dibaca, tidak diubah."
+    )
+    uploaded = st.file_uploader("Berkas Excel (.xlsx)", type=["xlsx", "xlsm"])
+    if uploaded is None:
+        st.info("Pilih berkas Excel untuk melihat pratinjau. Belum ada data yang disimpan.")
+        st.stop()
+
+    try:
+        parsed = read_workbook(uploaded)
+        preview = build_preview(parsed)
+    except Exception as exc:  # noqa: BLE001 - tampilkan kegagalan baca apa adanya
+        st.error(f"Berkas tidak dapat dibaca: {exc}")
+        st.stop()
+
+    st.session_state["preview"] = preview
+    st.session_state["parsed"] = parsed
+
+    if not preview["days"]:
+        st.warning("Tidak ada data yang bisa diimpor dari berkas ini.")
+    else:
+        columns = st.columns(4)
+        columns[0].metric("Hari siap impor", preview["total_days"])
+        columns[1].metric("Omzet cash", rupiah(sum(row["cash"] for row in preview["days"])))
+        columns[2].metric("Total gaji", rupiah(sum(row["wage"] for row in preview["days"])))
+        columns[3].metric("Total belanja", rupiah(sum(row["shopping"] for row in preview["days"])))
+        st.caption(
+            f"Transfer harian total {rupiah(sum(row['transfer'] for row in preview['days']))}; "
+            "sesuai aturan tahap 4 transfer dibukukan mingguan pada hari Sabtu."
+        )
+
+        table = []
+        for row in preview["days"]:
+            table.append(
+                {
+                    "Tanggal": human_date(row["date"]),
+                    "Status": "Sudah ada" if row["exists"] else "Baru",
+                    "Omzet cash": rupiah(row["cash"]),
+                    "Transfer": rupiah(row["transfer"]),
+                    "Gaji": rupiah(row["wage"]),
+                    "Belanja": rupiah(row["shopping"]),
+                    "Karyawan": row["staff"] or "—",
+                    "Jumlah belanja": len(row["expenses"]),
+                }
+            )
+        st.dataframe(table, hide_index=True)
+
+        with st.expander("Rincian belanja per hari"):
+            detail = [
+                {
+                    "Tanggal": human_date(row["date"]),
+                    "Lembar": item["sheet"],
+                    "Keterangan": item["description"],
+                    "Nominal": rupiah(item["amount"]),
+                }
+                for row in preview["days"]
+                for item in row["expenses"]
+            ]
+            if detail:
+                st.dataframe(detail, hide_index=True)
+            else:
+                st.write("Tidak ada belanja pada berkas ini.")
+
+        if preview["new_employees"]:
+            st.info("Karyawan baru yang akan dibuat: " + ", ".join(preview["new_employees"]) + ".")
+        else:
+            st.caption("Semua nama karyawan sudah ada; tidak ada karyawan baru yang dibuat.")
+
+        existing = [row["date"] for row in preview["days"] if row["exists"]]
+        if existing:
+            st.warning(
+                "Tanggal berikut sudah ada di database: "
+                + ", ".join(human_date(value) for value in existing)
+                + ". Secara bawaan tanggal ini dilewati."
+            )
+            replace_choice = st.multiselect(
+                "Ganti data tanggal yang sudah ada (opsional)",
+                existing,
+                format_func=human_date,
+                help="Biarkan kosong agar tanggal lama tidak diubah. Pilih tanggal yang ingin diganti dengan data Excel.",
+            )
+        else:
+            replace_choice = []
+
+        problems = preview["problems"]
+        warnings = [item for item in problems if item["level"] == WARNING]
+        notes = [item for item in problems if item["level"] != WARNING]
+        if warnings:
+            st.subheader("Masalah yang ditemukan")
+            for item in warnings:
+                st.warning(item["message"])
+        if notes:
+            st.subheader("Catatan")
+            for item in notes:
+                st.info(item["message"])
+        if not problems:
+            st.success("Tidak ada masalah yang ditemukan pada berkas ini.")
+
+        st.divider()
+        st.write(
+            f"Tekan tombol di bawah untuk menyimpan **{preview['total_days'] - len(existing)}** hari baru"
+            + (f" dan mengganti **{len(replace_choice)}** hari lama" if replace_choice else "")
+            + ". Database akan dicadangkan lebih dahulu."
+        )
+        if st.button("Konfirmasi dan simpan impor", type="primary"):
+            try:
+                result = apply_import(parsed, replace_choice)
+            except Exception as exc:  # noqa: BLE001 - laporkan kegagalan simpan apa adanya
+                st.error(f"Impor gagal disimpan: {exc}")
+            else:
+                st.success(
+                    f"Impor selesai. {len(result['imported'])} hari ditambahkan, "
+                    f"{len(result['replaced'])} hari diganti, {len(result['skipped'])} hari dilewati."
+                )
+                if result["added_employees"]:
+                    st.write("Karyawan baru: " + ", ".join(result["added_employees"]) + ".")
+                st.caption(f"Cadangan database: {result['backup']}")
+                st.session_state.pop("preview", None)
+                st.session_state.pop("parsed", None)
+
+    st.caption("Ulangi impor dengan berkas yang sama aman: tanggal yang sudah ada dilewati sehingga data tidak berganda.")
+    st.stop()
 
 if page == "Pengaturan karyawan":
     st.header("Pengaturan karyawan")

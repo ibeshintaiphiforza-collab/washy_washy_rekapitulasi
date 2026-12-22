@@ -1,6 +1,6 @@
 # Spesifikasi dashboard rekap harian laundry
 
-Dokumen ini mencatat kebutuhan dan keputusan pemilik. Tahap 3 telah disetujui; tahap 4 sudah dikerjakan dan menunggu persetujuan sebelum tahap berikutnya.
+Dokumen ini mencatat kebutuhan dan keputusan pemilik. Tahap 3 telah disetujui; tahap 4 dan impor Excel tahap 6 sudah dikerjakan dan menunggu persetujuan sebelum tahap berikutnya.
 
 ## Tujuan dan teknologi
 
@@ -42,7 +42,18 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 - Ada lembar `BALANCE TOTAL` untuk buku kas keseluruhan dan lembar `MINGGU SATU`, `MINGGU DUA`, serta `MINGGU TIGA` untuk buku kas mingguan. Kolomnya mencakup hari, tanggal, pemasukan/pengeluaran, transaksi, jenis, nominal, dan saldo. Saldo dihitung berurutan dari pemasukan dan pengeluaran; lembar mingguan memulai perhitungan dari transaksi pertamanya.
 - Lembar `GAJI` memuat nama, jam datang, jam pulang, jam kerja, gaji, dan total harian. Rumus jam kerja menggunakan selisih waktu dengan putaran melewati tengah malam; rumus gaji memakai Rp6.000 per jam. Perlakuan jam `00:00` dalam aplikasi mengikuti aturan pemilik di atas, bukan otomatis menyalin perilaku Excel.
 - Lembar `CASHatauTF` memisahkan omzet cash dan transfer harian dan memiliki perhitungan total mingguan. Salah satu rumus total transfer mingguan yang ada hanya menjumlahkan sebagian hari pada rentang minggu tersebut. Aplikasi harus mengikuti aturan pemilik untuk total Minggu–Sabtu, bukan menyalin kekeliruan rentang itu.
-- Data lama dari Excel wajib dapat diimpor mulai 6 Desember 2026, dengan pratinjau dan tanpa duplikasi saat impor ulang. Impor belum dikerjakan pada tahap 2.
+- Data lama dari Excel wajib dapat diimpor mulai 6 Desember 2026, dengan pratinjau dan tanpa duplikasi saat impor ulang. Impor dikerjakan pada tahap 6.
+
+## Aturan impor Excel (tahap 6)
+
+- Omzet cash dan transfer harian dibaca dari lembar `CASHatauTF`; tanggal yang belum terisi dilewati dan dilaporkan.
+- Jam kerja dibaca dari lembar `GAJI`; `00:00` pada kedua jam berarti libur; kolom dan baris total diabaikan.
+- Belanja dibaca dari setiap lembar berawalan `MINGGU ` pada baris `OUTCOME` yang transaksinya bukan persis `GAJI`; `GAJI (ONGKOS)` termasuk belanja.
+- Gaji dan omzet tidak diambil dari buku kas agar tidak terhitung dua kali.
+- Gaji dihitung ulang dari jam kerja dan tarif karyawan; selisih dengan angka Excel hanya dilaporkan sebagai catatan.
+- Tanggal yang sudah ada ditandai dan dilewati secara bawaan, dengan pilihan menggantinya.
+- Nama karyawan yang sudah ada dipakai kembali; tidak ada karyawan baru dengan nama sama.
+- Database dicadangkan ke `data\backup\` sebelum penyimpanan, dan penyimpanan hanya terjadi setelah pemilik menekan tombol konfirmasi.
 
 ## Kebutuhan tambahan
 
@@ -57,6 +68,6 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 3. Buat pengaturan karyawan dan tarif, serta input harian omzet, belanja, dan jam kerja.
 4. Terapkan perhitungan gaji, buku kas, total transfer Minggu–Sabtu pada Sabtu, saldo mingguan, dan saldo berjalan.
 5. Buat dashboard dan tampilan rekap yang mudah dipahami, sesuai keputusan yang disepakati.
-6. Tambahkan impor historis dengan pratinjau dan pencegahan duplikasi, ekspor Excel, dan backup database; uji perhitungan dan lengkapi petunjuk.
+6. Tambahkan impor historis dengan pratinjau dan pencegahan duplikasi, ekspor Excel, dan backup database; uji perhitungan dan lengkapi petunjuk. — impor Excel dan backup otomatis sebelum impor sudah dikerjakan dan menunggu persetujuan; ekspor Excel dan backup manual belum dikerjakan.
 
-**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan sebelum tahap 5.**
+**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan sebelum tahap 5; impor Excel tahap 6 dikerjakan dan menunggu persetujuan.**
