@@ -10,6 +10,7 @@ from openpyxl import Workbook, load_workbook
 
 from database import initialize_database, load_day, save_day, save_employee, employees
 from excel_import import DEFAULT_HOURLY_RATE, apply_import, build_preview, read_workbook
+from expense_categories import join_category, split_category
 from finance import (
     TRANSFER_UNBOOKED,
     build_report,
@@ -18,6 +19,8 @@ from finance import (
     short_date,
     wage,
     wage_by_employee,
+    wage_by_employees,
+    wage_grand_total,
     week_label,
     week_start,
     week_summary,
@@ -274,6 +277,55 @@ class WeeklyViewTests(unittest.TestCase):
         self.assertEqual(short_date("2026-12-06"), "6 Des")
         self.assertEqual(week_label({"start": "2026-12-06", "end": "2026-12-12"}),
                          "6 Desember 2026 – 12 Desember 2026")
+
+    def test_rupiah_puts_minus_before_the_currency_symbol(self):
+        self.assertEqual(rupiah(-146500), "-Rp146.500")
+        self.assertEqual(rupiah(-1000), "-Rp1.000")
+        self.assertEqual(rupiah(-1536100), "-Rp1.536.100")
+
+    def test_wage_by_employees_merges_weeks_into_one_row_per_person(self):
+        save_day("2026-12-13", 50000, 0, [], [(employees(self.path)[0]["id"], "08:00", "10:00", 6000)], self.path)
+        weeks = build_report(self.path)["weeks"]
+        self.assertEqual(len(weeks), 2)
+        rows = wage_by_employees(weeks)
+        self.assertEqual([row["name"] for row in rows], ["Budi", "Ani"])
+        self.assertEqual(rows[0], {"name": "Budi", "minutes": 480, "wage": 96000, "days": 1})
+        self.assertEqual(rows[1], {"name": "Ani", "minutes": 840, "wage": 84000, "days": 3})
+        total = wage_grand_total(rows)
+        self.assertEqual(total, {"name": "TOTAL", "minutes": 1320, "wage": 180000, "days": 4})
+
+    def test_wage_grand_total_of_empty_period_is_zero(self):
+        self.assertEqual(wage_grand_total([]), {"name": "TOTAL", "minutes": 0, "wage": 0, "days": 0})
+
+
+class ExpenseCategoryTests(unittest.TestCase):
+    """Permudah input belanja: pilihan keterangan tetap satu teks di database."""
+
+    def test_known_and_imported_descriptions_map_to_a_choice(self):
+        self.assertEqual(split_category("Belanja"), ("Belanja", ""))
+        self.assertEqual(split_category("BELANJA (ROKOK)"), ("Rokok", ""))
+        self.assertEqual(split_category("Gaji (Ongkos)"), ("Gaji (Ongkos)", ""))
+        self.assertEqual(split_category("  listrik "), ("Listrik", ""))
+
+    def test_unknown_description_stays_visible_through_lainnya(self):
+        self.assertEqual(split_category("Sabun dan pewangi"), ("Lainnya", "Sabun dan pewangi"))
+        self.assertEqual(split_category(""), ("Lainnya", ""))
+
+    def test_join_keeps_fixed_choices_and_custom_text(self):
+        self.assertEqual(join_category("Makan", "diabaikan"), "Makan")
+        self.assertEqual(join_category("Lainnya", "  Sabun  "), "Sabun")
+        self.assertEqual(join_category("Lainnya", ""), "")
+
+    def test_custom_expense_survives_a_save_and_load_round_trip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "data.sqlite3"
+            initialize_database(path)
+            save_employee("Ani", 6000, True, path=path)
+            description = join_category("Lainnya", "Sabun dan pewangi")
+            save_day("2026-12-06", 211500, 0, [(description, 45000)], [], path)
+            _, expenses, _ = load_day("2026-12-06", path)
+            self.assertEqual(split_category(expenses[0]["description"]), ("Lainnya", "Sabun dan pewangi"))
+            self.assertEqual(expenses[0]["amount"], 45000)
 
 
 class ExportTests(unittest.TestCase):

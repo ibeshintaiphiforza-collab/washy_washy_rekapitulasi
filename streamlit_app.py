@@ -6,13 +6,16 @@ import streamlit as st
 
 from database import DATABASE_PATH, employees, initialize_database, load_day, save_day, save_employee
 from excel_import import WARNING, apply_import, build_preview, read_workbook
+from expense_categories import CHOICES as BELANJA_CHOICES, CUSTOM as BELANJA_CUSTOM
+from expense_categories import join_category, split_category
 from finance import (
     TRANSFER_UNBOOKED,
     build_report,
     human_date,
     rupiah,
     short_date,
-    wage_by_employee,
+    wage_by_employees,
+    wage_grand_total,
     week_label,
     week_summary,
 )
@@ -187,6 +190,11 @@ def _metrics(items: list[tuple[str, str]], columns: int = 4) -> None:
         _metric_card(label, value, columns=row[index % columns])
 
 
+def _hours(minutes: int) -> str:
+    """Tampilkan menit kerja sebagai jam dan menit."""
+    return f"{minutes // 60} jam {minutes % 60} menit"
+
+
 def _daily_frame(week: dict) -> list[dict]:
     rows = []
     for day in week["days"]:
@@ -317,18 +325,17 @@ if page == "Rekap":
     st.dataframe(_daily_frame(week) if choice != "semua" else [row for week in chosen for row in _daily_frame(week)], hide_index=True)
 
     st.subheader("Gaji per karyawan")
-    staff_rows = [
-        {
-            "Karyawan": item["name"],
-            "Hari kerja": item["days"],
-            "Menit kerja": item["minutes"],
-            "Jam kerja": f"{item['minutes'] // 60} jam {item['minutes'] % 60} menit",
-            "Gaji": rupiah(item["wage"]),
-        }
-        for week in chosen
-        for item in wage_by_employee(week)
-    ]
-    if staff_rows:
+    staff = wage_by_employees(chosen)
+    if staff:
+        staff_rows = [
+            {
+                "Karyawan": item["name"],
+                "Hari kerja": item["days"],
+                "Jam kerja": _hours(item["minutes"]),
+                "Gaji": rupiah(item["wage"]),
+            }
+            for item in [*staff, wage_grand_total(staff)]
+        ]
         st.dataframe(staff_rows, hide_index=True)
     else:
         st.write("Belum ada jam kerja tercatat pada periode ini.")
@@ -585,11 +592,40 @@ else:
             transfer = st.number_input("Omzet transfer (Rp)", min_value=0, step=1000, value=entry["transfer"] if entry else 0)
         with st.container(key="group-belanja"):
             st.subheader("Belanja")
-            st.caption("Tambahkan baris sesuai kebutuhan. Kosongkan bila tidak ada belanja.")
-            expense_data = pd.DataFrame({"description": pd.Series([row['description'] for row in saved_expenses], dtype="string"),
-                                         "amount": pd.Series([row['amount'] for row in saved_expenses], dtype="Int64")})
-            edited = st.data_editor(expense_data, num_rows="dynamic", hide_index=True, key=f"expenses-{date_key}",
-                                    column_config={"description": "Keterangan", "amount": st.column_config.NumberColumn("Nominal (Rp)", min_value=1, step=1, format="%d")}, alt="Daftar belanja")
+            st.caption(
+                "Ketik langsung di tabel. Tambahkan baris lewat tanda + di bawah tabel, hapus lewat tanda tempat sampah. "
+                "Kosongkan bila tidak ada belanja."
+            )
+            saved_categories = [split_category(row["description"]) for row in saved_expenses]
+            expense_data = pd.DataFrame(
+                {
+                    "kategori": pd.Series([item[0] for item in saved_categories], dtype="string"),
+                    "amount": pd.Series([row["amount"] for row in saved_expenses], dtype="Int64"),
+                }
+            )
+            edited = st.data_editor(
+                expense_data,
+                num_rows="dynamic",
+                hide_index=True,
+                key=f"expenses-{date_key}",
+                column_config={
+                    "kategori": st.column_config.SelectboxColumn("Keterangan", options=list(BELANJA_CHOICES), required=False),
+                    "amount": st.column_config.NumberColumn("Nominal (Rp)", min_value=1, step=1, format="%d"),
+                },
+                alt="Daftar belanja",
+            )
+            belanja_total = int(pd.to_numeric(edited["amount"], errors="coerce").fillna(0).sum())
+            st.metric("Total belanja hari ini", rupiah(belanja_total), border=True)
+            custom_default = next(
+                (text for (category, text) in saved_categories if category == BELANJA_CUSTOM and text),
+                "",
+            )
+            belanja_custom = st.text_input(
+                "Keterangan lain (isi bila memilih Lainnya)",
+                value=custom_default,
+                key=f"expense-custom-{date_key}",
+                placeholder="Contoh: Sabun dan pewangi",
+            )
         with st.container(key="group-jam"):
             st.subheader("Jam kerja")
             st.caption("Isi HH:MM. Kosong atau 00:00 untuk kedua jam berarti libur; isi keduanya jika bekerja.")
@@ -609,12 +645,17 @@ else:
         try:
             expense_rows = []
             for _, row in edited.iterrows():
-                description = "" if pd.isna(row["description"]) else str(row["description"]).strip()
+                category = "" if pd.isna(row["kategori"]) else str(row["kategori"]).strip()
                 amount = row["amount"]
-                if not description and pd.isna(amount):
+                if not category and pd.isna(amount):
                     continue
-                if not description or pd.isna(amount) or amount <= 0 or int(amount) != amount:
-                    raise ValueError("Setiap belanja harus memiliki keterangan dan nominal rupiah bulat positif.")
+                if not category or category not in BELANJA_CHOICES:
+                    raise ValueError("Setiap belanja harus memiliki keterangan dari daftar yang tersedia.")
+                if pd.isna(amount) or amount <= 0 or int(amount) != amount:
+                    raise ValueError("Setiap belanja harus memiliki nominal rupiah bulat positif.")
+                description = join_category(category, belanja_custom)
+                if not description:
+                    raise ValueError("Isi keterangan lain untuk baris belanja yang memilih Lainnya.")
                 expense_rows.append((description, int(amount)))
             shifts = []
             for person, old, arrival, departure in shift_inputs:

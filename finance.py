@@ -24,7 +24,9 @@ MONTH_NAMES = (
 
 
 def rupiah(amount: int) -> str:
-    """Format rupiah dengan titik sebagai pemisah ribuan."""
+    """Format rupiah dengan titik sebagai pemisah ribuan; tanda minus ditulis sebelum Rp."""
+    if amount < 0:
+        return f"-Rp{-amount:,.0f}".replace(",", ".")
     return f"Rp{amount:,.0f}".replace(",", ".")
 
 
@@ -192,3 +194,29 @@ def wage_by_employee(week: dict) -> list[dict]:
             item["wage"] += staff["wage"]
             item["days"] += 1
     return sorted(totals.values(), key=lambda item: (-item["wage"], item["name"]))
+
+
+def wage_by_employees(weeks: list[dict]) -> list[dict]:
+    """Gabungkan :func:`wage_by_employee` menjadi satu baris per karyawan untuk seluruh periode.
+
+    Fungsi ini hanya menjumlahkan hasil perhitungan tahap 4; tidak ada aturan
+    gaji yang diubah.
+    """
+    totals: dict[str, dict] = {}
+    for week in weeks:
+        for item in wage_by_employee(week):
+            row = totals.setdefault(item["name"], {"name": item["name"], "minutes": 0, "wage": 0, "days": 0})
+            row["minutes"] += item["minutes"]
+            row["wage"] += item["wage"]
+            row["days"] += item["days"]
+    return sorted(totals.values(), key=lambda item: (-item["wage"], item["name"]))
+
+
+def wage_grand_total(rows: list[dict]) -> dict:
+    """Jumlahkan baris gaji per karyawan menjadi satu baris TOTAL."""
+    return {
+        "name": "TOTAL",
+        "minutes": sum(row["minutes"] for row in rows),
+        "wage": sum(row["wage"] for row in rows),
+        "days": sum(row["days"] for row in rows),
+    }

@@ -70,6 +70,14 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 - Tombol backup database manual yang menyalin database ke `data\backup\laundry-YYYYMMDD-HHMMSS.sqlite3` tanpa mengubah database aslinya.
 - Petunjuk memulihkan backup ditampilkan pada halaman yang sama.
 
+## Perbaikan tampilan dan input (setelah tahap 7)
+
+- Tabel `Gaji per karyawan` menampilkan satu baris per karyawan untuk seluruh periode terpilih, ditambah baris `TOTAL`. Kolom `Menit kerja` dihapus; cukup `Jam kerja` dalam bentuk jam dan menit.
+- Input belanja memakai tabel yang bisa diketik langsung dengan kolom `Keterangan` dan `Nominal (Rp)`, dilengkapi tombol tambah dan hapus baris. Pilihan keterangan: `Belanja`, `Listrik`, `Makan`, `Rokok`, `Gaji (Ongkos)`, dan `Lainnya` yang diisi sendiri. Total belanja hari itu langsung tampil dalam Rupiah.
+- Belanja lama tetap muncul saat tanggalnya dibuka. Keterangan hasil impor dipetakan ke pilihan yang setara (`BELANJA (ROKOK)` menjadi `Rokok`); teks lain ditampilkan lewat pilihan `Lainnya`.
+- Nominal negatif ditulis dengan tanda minus di depan, misalnya `-Rp146.500`, bukan `Rp-146.500`.
+- Aturan perhitungan, susunan database, impor, dan ekspor tidak berubah.
+
 ## Kebutuhan tambahan
 
 - Kerjakan dan jelaskan pengujian tahap demi tahap, lalu tunggu persetujuan sebelum melanjutkan tahap berikutnya.
