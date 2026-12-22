@@ -1,6 +1,6 @@
 # Rekap laundry
 
-Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji dan buku kas pada menu **Rekap**. Tahap 6 menambahkan menu **Impor Excel** untuk memuat data historis dengan pratinjau. Ekspor Excel dan backup manual belum tersedia.
+Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji dan buku kas. Tahap 5 menambahkan tampilan rekap per minggu pada menu **Rekap**, tahap 6 menambahkan menu **Impor Excel**, dan tahap 7 menambahkan menu **Ekspor & backup**.
 
 ## Cara mencoba di Windows
 
@@ -9,9 +9,10 @@ Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji da
 3. Jalankan `python -m streamlit run streamlit_app.py`. Buka alamat lokal yang ditampilkan di terminal jika browser tidak terbuka otomatis.
 4. Buka **Pengaturan karyawan**, tambahkan nama dan tarif, lalu simpan. Pilih karyawan untuk mengubah nama, tarif, atau status aktif.
 5. Buka **Input harian**, pilih tanggal, isi omzet dan belanja, lalu isi kedua jam kerja atau kosongkan keduanya untuk libur. Konfirmasi jika jam pulang lebih awal daripada jam datang. Simpan dan pilih tanggal itu kembali untuk memeriksa data. Menyimpan ulang mengganti data tanggal tersebut.
-6. Buka **Rekap** untuk melihat gaji otomatis, buku kas, transfer mingguan pada Sabtu, saldo mingguan, dan saldo berjalan. Gaji dihitung dari jam kerja dikali tarif per jam (dibulatkan ke rupiah terdekat). Sebelum Sabtu, omzet transfer ditampilkan sebagai `Transfer belum dibukukan` dan belum menambah saldo kas.
+6. Buka **Rekap** untuk memilih minggu (Minggu–Sabtu) dan melihat ringkasan omzet cash, transfer, gaji, belanja, saldo minggu, saldo berjalan, dan transfer belum dibukukan, lengkap dengan tabel harian, gaji per karyawan, dan grafik omzet dibanding pengeluaran. Gaji dihitung dari jam kerja dikali tarif per jam (dibulatkan ke rupiah terdekat). Sebelum Sabtu, omzet transfer ditampilkan sebagai `Transfer belum dibukukan` dan belum menambah saldo kas.
 7. Buka **Impor Excel** untuk memuat rekap lama dari berkas Excel. Unggah berkas, periksa pratinjau beserta masalah yang ditemukan, lalu tekan tombol konfirmasi untuk menyimpan. Data baru tidak disimpan sebelum tombol itu ditekan.
-8. Database lokal tersimpan di `data\laundry.sqlite3`. Untuk menghentikan aplikasi, kembali ke terminal dan tekan `Ctrl+C`.
+8. Buka **Ekspor & backup** untuk mengunduh rekap sebagai berkas Excel baru (satu minggu atau semua data) atau membuat cadangan database manual.
+9. Database lokal tersimpan di `data\laundry.sqlite3`. Untuk menghentikan aplikasi, kembali ke terminal dan tekan `Ctrl+C`.
 
 ## Menu Impor Excel
 
@@ -29,4 +30,10 @@ Perilaku impor:
 - Database dicadangkan lebih dahulu ke `data\backup\` sebelum penyimpanan, dan lokasi cadangan ditampilkan setelah impor selesai.
 - Mengimpor ulang berkas yang sama tidak menggandakan data.
 
-Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, serta aturan impor Excel. File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.
+## Menu Ekspor & backup
+
+- **Unduh rekap Excel** membuat berkas Excel baru berisi lembar `Ringkasan mingguan`, `Rincian harian`, `Gaji per karyawan`, dan `Keterangan`. Pilih satu minggu atau semua data. Berkas dibuat di memori lalu diunduh, jadi berkas Excel asli pemilik tidak pernah disentuh.
+- **Buat backup sekarang** menyalin database ke `data\backup\laundry-YYYYMMDD-HHMMSS.sqlite3` tanpa mengubah database aslinya. Impor Excel juga membuat cadangan dengan cara yang sama sebelum menyimpan.
+- **Cara memulihkan backup**: tutup aplikasi, ganti nama `data\laundry.sqlite3` menjadi `laundry-lama.sqlite3`, salin berkas cadangan dari `data\backup\` ke `data\` dan ubah namanya menjadi `laundry.sqlite3`, lalu jalankan ulang aplikasi.
+
+Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, serta aturan impor Excel. File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.

@@ -23,6 +23,23 @@ MONTH_NAMES = (
 )
 
 
+def rupiah(amount: int) -> str:
+    """Format rupiah dengan titik sebagai pemisah ribuan."""
+    return f"Rp{amount:,.0f}".replace(",", ".")
+
+
+def human_date(value: str) -> str:
+    """Tanggal panjang berbahasa Indonesia, misalnya "Minggu, 6 Desember 2026"."""
+    day = date.fromisoformat(value)
+    return f"{DAY_NAMES[day.weekday()]}, {day.day} {MONTH_NAMES[day.month - 1]} {day.year}"
+
+
+def short_date(value: str) -> str:
+    """Tanggal ringkas untuk sumbu grafik, misalnya "6 Des"."""
+    day = date.fromisoformat(value)
+    return f"{day.day} {MONTH_NAMES[day.month - 1][:3]}"
+
+
 def week_start(value: date) -> date:
     """Tanggal Minggu yang memulai minggu pembukuan (Minggu-Sabtu)."""
     return value - timedelta(days=(value.weekday() + 1) % 7)
@@ -136,3 +153,42 @@ def build_report(path: Path = DATABASE_PATH) -> dict:
             cursor += timedelta(days=7)
 
     return {"weeks": weeks, "running_balance": running}
+
+
+def week_label(week: dict) -> str:
+    """Label minggu pembukuan, misalnya "6 Desember 2026 – 12 Desember 2026"."""
+    start = date.fromisoformat(week["start"])
+    end = date.fromisoformat(week["end"])
+    return (f"{start.day} {MONTH_NAMES[start.month - 1]} {start.year} – "
+            f"{end.day} {MONTH_NAMES[end.month - 1]} {end.year}")
+
+
+def week_summary(week: dict) -> dict:
+    """Ringkasan satu minggu: omzet, gaji, belanja, saldo, dan transfer belum dibukukan."""
+    days = week["days"]
+    booked = week["booked"]
+    return {
+        "cash": sum(day["cash"] for day in days),
+        "transfer": week["transfer"],
+        "booked_transfer": week["transfer"] if booked else 0,
+        "unbooked_transfer": 0 if booked else week["transfer"],
+        "wage": sum(day["wage"] for day in days),
+        "shopping": sum(day["shopping"] for day in days),
+        "income": sum(day["income"] for day in days),
+        "expense": sum(day["expense"] for day in days),
+        "closing": week["closing"],
+        "running": week["running"],
+        "booked": booked,
+    }
+
+
+def wage_by_employee(week: dict) -> list[dict]:
+    """Total menit kerja dan gaji tiap karyawan dalam satu minggu."""
+    totals: dict[str, dict] = {}
+    for day in week["days"]:
+        for staff in day["staff"]:
+            item = totals.setdefault(staff["name"], {"name": staff["name"], "minutes": 0, "wage": 0, "days": 0})
+            item["minutes"] += staff["minutes"]
+            item["wage"] += staff["wage"]
+            item["days"] += 1
+    return sorted(totals.values(), key=lambda item: (-item["wage"], item["name"]))

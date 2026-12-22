@@ -1,15 +1,29 @@
 import sqlite3
 import tempfile
 from contextlib import closing
+from io import BytesIO
 import unittest
 from datetime import date, datetime, time
 from pathlib import Path
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from database import initialize_database, load_day, save_day, save_employee, employees
 from excel_import import DEFAULT_HOURLY_RATE, apply_import, build_preview, read_workbook
-from finance import build_report, wage, week_start, worked_minutes
+from finance import (
+    TRANSFER_UNBOOKED,
+    build_report,
+    human_date,
+    rupiah,
+    short_date,
+    wage,
+    wage_by_employee,
+    week_label,
+    week_start,
+    week_summary,
+    worked_minutes,
+)
+from report_export import backup_database, build_workbook
 
 
 def _build_workbook(path: Path) -> None:
@@ -205,6 +219,136 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(shifts[person['id']]['hourly_rate'], 6000)
             self.assertIsNone(shifts[person['id']]['arrival'])
             self.assertEqual(employees(path)[0]['name'], "Ani baru")
+
+
+class WeeklyViewTests(unittest.TestCase):
+    """Tahap 5: ringkasan minggu, gaji per karyawan, dan format rupiah."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = Path(self._directory.name) / "data.sqlite3"
+        initialize_database(self.path)
+        save_employee("Ani", 6000, True, path=self.path)
+        save_employee("Budi", 12000, True, path=self.path)
+        people = {row["name"]: row["id"] for row in employees(self.path)}
+        save_day("2026-12-06", 211500, 50000, [("Sabun", 20000)],
+                 [(people["Ani"], "08:00", "16:00", 6000)], self.path)
+        save_day("2026-12-07", 100000, 25000, [],
+                 [(people["Ani"], "08:00", "12:00", 6000), (people["Budi"], "08:00", "16:00", 12000)], self.path)
+
+    def test_week_summary_reports_totals_and_unbooked_transfer(self):
+        week = build_report(self.path)["weeks"][0]
+        summary = week_summary(week)
+        self.assertEqual(summary["cash"], 311500)
+        self.assertEqual(summary["transfer"], 75000)
+        self.assertEqual(summary["wage"], 168000)
+        self.assertEqual(summary["shopping"], 20000)
+        self.assertEqual(summary["income"], 311500)
+        self.assertEqual(summary["expense"], 188000)
+        self.assertEqual(summary["unbooked_transfer"], 75000)
+        self.assertEqual(summary["booked_transfer"], 0)
+        self.assertEqual(summary["closing"], 123500)
+        self.assertFalse(summary["booked"])
+
+    def test_week_summary_books_transfer_once_saturday_exists(self):
+        save_day("2026-12-12", 0, 0, [], [], self.path)
+        week = build_report(self.path)["weeks"][0]
+        summary = week_summary(week)
+        self.assertTrue(summary["booked"])
+        self.assertEqual(summary["unbooked_transfer"], 0)
+        self.assertEqual(summary["booked_transfer"], 75000)
+        self.assertEqual(summary["closing"], 198500)
+
+    def test_wage_by_employee_totals_days_minutes_and_pay(self):
+        week = build_report(self.path)["weeks"][0]
+        rows = wage_by_employee(week)
+        self.assertEqual([row["name"] for row in rows], ["Budi", "Ani"])
+        self.assertEqual(rows[0], {"name": "Budi", "minutes": 480, "wage": 96000, "days": 1})
+        self.assertEqual(rows[1], {"name": "Ani", "minutes": 720, "wage": 72000, "days": 2})
+
+    def test_rupiah_and_date_helpers_use_indonesian_format(self):
+        self.assertEqual(rupiah(1536100), "Rp1.536.100")
+        self.assertEqual(rupiah(0), "Rp0")
+        self.assertEqual(human_date("2026-12-06"), "Minggu, 6 Desember 2026")
+        self.assertEqual(short_date("2026-12-06"), "6 Des")
+        self.assertEqual(week_label({"start": "2026-12-06", "end": "2026-12-12"}),
+                         "6 Desember 2026 – 12 Desember 2026")
+
+
+class ExportTests(unittest.TestCase):
+    """Tahap 7: unduhan Excel dan backup manual."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.folder = Path(self._directory.name)
+        self.path = self.folder / "data" / "laundry.sqlite3"
+        initialize_database(self.path)
+        save_employee("Ani", 6000, True, path=self.path)
+        person = employees(self.path)[0]
+        save_day("2026-12-06", 211500, 119000, [("Sabun", 20000)],
+                 [(person["id"], "08:00", "16:00", 6000)], self.path)
+        save_day("2026-12-12", 117500, 126000, [], [], self.path)
+
+    def _load(self, weeks):
+        return load_workbook(BytesIO(build_workbook(weeks)), data_only=True)
+
+    def test_workbook_contains_the_three_data_sheets(self):
+        weeks = build_report(self.path)["weeks"]
+        book = self._load(weeks)
+        self.assertEqual(book.sheetnames,
+                         ["Ringkasan mingguan", "Rincian harian", "Gaji per karyawan", "Keterangan"])
+        summary = book["Ringkasan mingguan"]
+        self.assertEqual([cell.value for cell in summary[1]][:4],
+                         ["Minggu", "Mulai", "Selesai", "Omzet cash"])
+        self.assertEqual(summary["D2"].value, 329000)
+        self.assertEqual(summary["H2"].value, 48000)
+        self.assertEqual(summary["I2"].value, 20000)
+        self.assertEqual(summary["J2"].value, 506000)
+        self.assertEqual(summary["F2"].value, 245000)
+        self.assertEqual(summary["G2"].value, 0)
+
+    def test_daily_and_employee_sheets_match_the_report(self):
+        weeks = build_report(self.path)["weeks"]
+        book = self._load(weeks)
+        daily = book["Rincian harian"]
+        self.assertEqual(daily["A2"].value, "2026-12-06")
+        self.assertEqual(daily["B2"].value, "Minggu")
+        self.assertEqual(daily["C2"].value, 211500)
+        self.assertEqual(daily["F2"].value, 48000)
+        self.assertEqual(daily["E2"].value, 0)
+        self.assertEqual(daily["L2"].value, "dibukukan pada Sabtu")
+        self.assertEqual(daily["L3"].value, "transfer mingguan dibukukan")
+        staff = book["Gaji per karyawan"]
+        self.assertEqual([cell.value for cell in staff[2]][:3], ["6 Desember 2026 – 12 Desember 2026", "Ani", 1])
+
+    def test_export_can_be_limited_to_one_week(self):
+        weeks = build_report(self.path)["weeks"]
+        book = self._load(weeks[:1])
+        self.assertEqual(book["Ringkasan mingguan"].max_row, 2)
+        self.assertEqual(book["Rincian harian"].max_row, 3)
+
+    def test_manual_backup_copies_the_database_without_changing_it(self):
+        before = self.path.read_bytes()
+        target = backup_database(self.path)
+        self.assertTrue(target.exists())
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(target.parent, self.path.parent / "backup")
+        second = backup_database(self.path)
+        self.assertNotEqual(second, target)
+
+    def test_backup_creates_a_missing_database(self):
+        missing = self.folder / "baru" / "laundry.sqlite3"
+        target = backup_database(missing)
+        self.assertTrue(missing.exists())
+        self.assertTrue(target.exists())
+        with closing(sqlite3.connect(target)) as connection:
+            self.assertEqual(
+                connection.execute("SELECT value FROM app_metadata WHERE key='schema_version'").fetchone()[0],
+                "2",
+            )
 
 
 if __name__ == "__main__":

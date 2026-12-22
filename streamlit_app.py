@@ -4,11 +4,21 @@ from datetime import date, time
 import pandas as pd
 import streamlit as st
 
-from database import employees, initialize_database, load_day, save_day, save_employee
+from database import DATABASE_PATH, employees, initialize_database, load_day, save_day, save_employee
 from excel_import import WARNING, apply_import, build_preview, read_workbook
-from finance import DAY_NAMES, MONTH_NAMES, TRANSFER_UNBOOKED, build_report
+from finance import (
+    TRANSFER_UNBOOKED,
+    build_report,
+    human_date,
+    rupiah,
+    short_date,
+    wage_by_employee,
+    week_label,
+    week_summary,
+)
+from report_export import backup_database, build_workbook, transfer_note
 
-st.set_page_config(page_title="Rekap laundry")
+st.set_page_config(page_title="Rekap laundry", page_icon="🧺", layout="wide")
 st.title("Rekap laundry")
 
 try:
@@ -17,73 +27,143 @@ except (OSError, sqlite3.Error):
     st.error("Database lokal tidak dapat disiapkan. Periksa izin folder aplikasi.")
     st.stop()
 
-def rupiah(amount: int) -> str:
-    return f"Rp{amount:,.0f}".replace(",", ".")
 
-
-def human_date(date_str: str) -> str:
-    value = date.fromisoformat(date_str)
-    return f"{DAY_NAMES[value.weekday()]}, {value.day} {MONTH_NAMES[value.month - 1]} {value.year}"
-
-
-MENU = ["Input harian", "Pengaturan karyawan", "Rekap", "Impor Excel"]
+MENU = ["Input harian", "Pengaturan karyawan", "Rekap", "Impor Excel", "Ekspor & backup"]
 page = st.sidebar.radio("Menu", MENU)
+
+
+def _metrics(items: list[tuple[str, str]], columns: int = 4) -> None:
+    """Tampilkan deretan kartu angka; sisanya dirapikan dalam baris berikutnya."""
+    row = st.columns(columns)
+    for index, (label, value) in enumerate(items):
+        row[index % columns].metric(label, value)
+
+
+def _daily_frame(week: dict) -> list[dict]:
+    rows = []
+    for day in week["days"]:
+        rows.append(
+            {
+                "Tanggal": human_date(day["date"]),
+                "Omzet cash": rupiah(day["cash"]),
+                "Transfer": rupiah(day["transfer"]),
+                "Gaji": rupiah(day["wage"]),
+                "Belanja": rupiah(day["shopping"]),
+                "Masuk": rupiah(day["income"]),
+                "Keluar": rupiah(day["expense"]),
+                "Saldo minggu": rupiah(day["week_balance"]),
+                "Saldo berjalan": rupiah(day["running"]),
+                "Keterangan": transfer_note(week, day),
+            }
+        )
+    return rows
+
+
+def _chart(weeks: list[dict]) -> None:
+    """Grafik batang omzet masuk dibanding pengeluaran per hari."""
+    records = [
+        {
+            "Tanggal": short_date(day["date"]),
+            "Omzet cash": day["cash"],
+            "Transfer": day["transfer"],
+            "Gaji": day["wage"],
+            "Belanja": day["shopping"],
+        }
+        for week in weeks
+        for day in week["days"]
+    ]
+    if not records:
+        return
+    frame = pd.DataFrame(records).set_index("Tanggal")
+    st.bar_chart(frame, height=340, color=["#2E7D32", "#1565C0", "#C62828", "#EF6C00"])
+    st.caption("Omzet cash dan transfer sebagai pemasukan; gaji dan belanja sebagai pengeluaran.")
+
 
 if page == "Rekap":
     st.header("Rekap gaji dan buku kas")
-    st.caption("Tahap 4: gaji otomatis, buku kas, transfer mingguan pada Sabtu, saldo mingguan, dan saldo berjalan.")
+    st.caption(
+        "Gaji otomatis, buku kas, transfer mingguan pada Sabtu, saldo mingguan, dan saldo berjalan. "
+        "Pilih satu minggu untuk melihat rinciannya."
+    )
     report = build_report()
     weeks = report["weeks"]
     if not weeks:
-        st.info("Belum ada data harian. Tambahkan lewat menu Input harian.")
-    else:
-        total_cash = sum(day["cash"] for week in weeks for day in week["days"])
-        total_wage = sum(day["wage"] for week in weeks for day in week["days"])
-        total_shopping = sum(day["shopping"] for week in weeks for day in week["days"])
-        columns = st.columns(4)
-        columns[0].metric("Omzet cash", rupiah(total_cash))
-        columns[1].metric("Total gaji", rupiah(total_wage))
-        columns[2].metric("Total belanja", rupiah(total_shopping))
-        columns[3].metric("Saldo berjalan", rupiah(report["running_balance"]))
+        st.info("Belum ada data harian. Tambahkan lewat menu Input harian atau Impor Excel.")
+        st.stop()
 
-        for week in weeks:
-            label = f"{human_date(week['start'])} – {human_date(week['end'])}"
-            title = f"Minggu {label} · saldo akhir {rupiah(week['closing'])}"
-            with st.expander(title, expanded=True):
-                if week["booked"]:
-                    st.write(f"Transfer mingguan dibukukan pada Sabtu: **{rupiah(week['transfer'])}**.")
-                else:
-                    st.write(f"Belum ada Sabtu pada minggu ini; transfer **{TRANSFER_UNBOOKED}** dan belum menambah saldo kas.")
-                rows = []
-                for day in week["days"]:
-                    note = "" if day["booked_transfer"] == 0 else f"+{rupiah(day['booked_transfer'])} transfer"
-                    if day["unbooked_transfer"]:
-                        note = f"{rupiah(day['unbooked_transfer'])} {TRANSFER_UNBOOKED}"
-                    rows.append(
-                        {
-                            "Tanggal": human_date(day["date"]),
-                            "Omzet cash": rupiah(day["cash"]),
-                            "Transfer": rupiah(day["transfer"]),
-                            "Gaji": rupiah(day["wage"]),
-                            "Belanja": rupiah(day["shopping"]),
-                            "Masuk": rupiah(day["income"]),
-                            "Keluar": rupiah(day["expense"]),
-                            "Saldo minggu": rupiah(day["week_balance"]),
-                            "Saldo berjalan": rupiah(day["running"]),
-                            "Keterangan": note,
-                        }
+    labels = {week["start"]: week_label(week) for week in weeks}
+    choice = st.selectbox(
+        "Minggu (Minggu–Sabtu)",
+        ["semua", *labels],
+        format_func=lambda value: "Semua minggu" if value == "semua" else labels[value],
+    )
+    chosen = weeks if choice == "semua" else [week for week in weeks if week["start"] == choice]
+
+    cash = sum(day["cash"] for week in chosen for day in week["days"])
+    transfer = sum(week["transfer"] for week in chosen)
+    wage_total = sum(day["wage"] for week in chosen for day in week["days"])
+    shopping = sum(day["shopping"] for week in chosen for day in week["days"])
+    unbooked = sum(week_summary(week)["unbooked_transfer"] for week in chosen)
+    closing = sum(week["closing"] for week in chosen)
+    running = chosen[-1]["running"]
+
+    _metrics(
+        [
+            ("Omzet cash", rupiah(cash)),
+            ("Omzet transfer", rupiah(transfer)),
+            ("Total gaji", rupiah(wage_total)),
+            ("Total belanja", rupiah(shopping)),
+            ("Saldo minggu", rupiah(closing)),
+            ("Saldo berjalan", rupiah(running)),
+            ("Transfer belum dibukukan", rupiah(unbooked) if unbooked else "—"),
+        ]
+    )
+    if choice == "semua":
+        st.caption(f"Saldo berjalan pada data terakhir ({human_date(chosen[-1]['days'][-1]['date'])}): **{rupiah(running)}**.")
+    else:
+        week = chosen[0]
+        if week["booked"]:
+            st.caption(f"Transfer mingguan **{rupiah(week['transfer'])}** dibukukan pada hari Sabtu.")
+        else:
+            st.caption(f"Belum ada hari Sabtu pada minggu ini, jadi transfer **{TRANSFER_UNBOOKED}** dan belum menambah saldo kas.")
+        st.caption(f"Saldo akhir minggu **{rupiah(week['closing'])}**; saldo berjalan **{rupiah(week['running'])}**.")
+
+    st.subheader("Tabel harian")
+    st.dataframe(_daily_frame(week) if choice != "semua" else [row for week in chosen for row in _daily_frame(week)], hide_index=True)
+
+    st.subheader("Gaji per karyawan")
+    staff_rows = [
+        {
+            "Karyawan": item["name"],
+            "Hari kerja": item["days"],
+            "Menit kerja": item["minutes"],
+            "Jam kerja": f"{item['minutes'] // 60} jam {item['minutes'] % 60} menit",
+            "Gaji": rupiah(item["wage"]),
+        }
+        for week in chosen
+        for item in wage_by_employee(week)
+    ]
+    if staff_rows:
+        st.dataframe(staff_rows, hide_index=True)
+    else:
+        st.write("Belum ada jam kerja tercatat pada periode ini.")
+
+    st.subheader("Omzet dibanding pengeluaran")
+    _chart(chosen)
+
+    if choice != "semua":
+        with st.expander("Rincian gaji harian"):
+            for day in week["days"]:
+                if day["staff"]:
+                    parts = ", ".join(
+                        f"{s['name']} {s['minutes']} menit × {rupiah(s['rate'])} = {rupiah(s['wage'])}"
+                        for s in day["staff"]
                     )
-                st.dataframe(rows, hide_index=True)
-                for day in week["days"]:
-                    if day["staff"]:
-                        parts = ", ".join(
-                            f"{s['name']} {s['minutes']} menit × {rupiah(s['rate'])} = {rupiah(s['wage'])}"
-                            for s in day["staff"]
-                        )
-                        st.markdown(f"**{human_date(day['date'])}** — gaji {rupiah(day['wage'])} ({parts})")
-                    else:
-                        st.markdown(f"**{human_date(day['date'])}** — gaji {rupiah(day['wage'])} (tidak ada jam kerja)")
-        st.caption("Impor Excel tersedia di menu Impor Excel. Ekspor Excel dan backup manual belum tersedia.")
+                    st.markdown(f"**{human_date(day['date'])}** — gaji {rupiah(day['wage'])} ({parts})")
+                else:
+                    st.markdown(f"**{human_date(day['date'])}** — gaji {rupiah(day['wage'])} (tidak ada jam kerja)")
+
+    st.caption("Butuh berkas Excel? Gunakan menu Ekspor & backup.")
     st.stop()
 
 people = employees()
@@ -215,6 +295,78 @@ if page == "Impor Excel":
     st.caption("Ulangi impor dengan berkas yang sama aman: tanggal yang sudah ada dilewati sehingga data tidak berganda.")
     st.stop()
 
+if page == "Ekspor & backup":
+    st.header("Ekspor dan backup")
+    st.caption(
+        "Unduh rekap sebagai berkas Excel, atau buat cadangan database manual. "
+        "Berkas Excel dibuat baru untuk diunduh; berkas Excel asli tidak diubah."
+    )
+
+    st.subheader("1. Unduh rekap ke Excel")
+    report = build_report()
+    weeks = report["weeks"]
+    if not weeks:
+        st.info("Belum ada data untuk diekspor. Tambahkan data harian atau impor Excel terlebih dahulu.")
+    else:
+        labels = {week["start"]: week_label(week) for week in weeks}
+        choice = st.selectbox(
+            "Pilih isi berkas",
+            ["semua", *labels],
+            format_func=lambda value: "Semua data" if value == "semua" else f"Minggu {labels[value]}",
+            key="export-week",
+        )
+        chosen = weeks if choice == "semua" else [week for week in weeks if week["start"] == choice]
+        cash = sum(day["cash"] for week in chosen for day in week["days"])
+        wage_total = sum(day["wage"] for week in chosen for day in week["days"])
+        shopping = sum(day["shopping"] for week in chosen for day in week["days"])
+        _metrics(
+            [
+                ("Jumlah hari", f"{sum(len(week['days']) for week in chosen)}"),
+                ("Omzet cash", rupiah(cash)),
+                ("Total gaji", rupiah(wage_total)),
+                ("Total belanja", rupiah(shopping)),
+            ]
+        )
+        title = "Rekap laundry semua data" if choice == "semua" else f"Rekap laundry minggu {labels[choice]}"
+        name = "rekap-laundry-semua.xlsx" if choice == "semua" else f"rekap-laundry-{choice}.xlsx"
+        st.download_button(
+            "Unduh rekap Excel",
+            data=build_workbook(chosen, title=title),
+            file_name=name,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+        )
+        st.caption("Berkas berisi lembar Ringkasan mingguan, Rincian harian, Gaji per karyawan, dan Keterangan.")
+
+    st.divider()
+    st.subheader("2. Backup database manual")
+    st.caption(
+        f"Database aplikasi: {DATABASE_PATH}. Cadangan disimpan di subfolder backup "
+        "di sebelah database, dengan nama laundry-YYYYMMDD-HHMMSS.sqlite3."
+    )
+    if st.button("Buat backup sekarang"):
+        try:
+            target = backup_database()
+        except OSError as exc:
+            st.error(f"Backup gagal dibuat: {exc}")
+        else:
+            st.success(f"Backup dibuat: {target}")
+            st.session_state["last-backup"] = str(target)
+    if "last-backup" in st.session_state:
+        st.info(f"Backup terakhir: {st.session_state['last-backup']}")
+    with st.expander("Cara memulihkan backup"):
+        st.markdown(
+            "1. Tutup aplikasi supaya tidak ada data yang sedang ditulis.\n"
+            "2. Buka folder `data` di dalam folder aplikasi.\n"
+            "3. Ganti nama `laundry.sqlite3` menjadi `laundry-lama.sqlite3` sebagai simpanan.\n"
+            "4. Salin berkas cadangan dari folder `data/backup` ke folder `data`, "
+            "lalu ubah namanya menjadi `laundry.sqlite3`.\n"
+            "5. Jalankan ulang aplikasi; data akan kembali seperti saat backup dibuat.\n\n"
+            "Catatan: impor Excel juga membuat backup otomatis sebelum menyimpan, "
+            "jadi cadangan lama tetap tersedia bila perlu kembali ke kondisi sebelumnya."
+        )
+    st.stop()
+
 if page == "Pengaturan karyawan":
     st.header("Pengaturan karyawan")
     options = {row["id"]: f'{row["name"]} (#{row["id"]})' for row in people}
@@ -291,4 +443,4 @@ else:
             st.success("Data harian tersimpan.")
         except (ValueError, sqlite3.Error) as exc:
             st.error(f"Data tidak disimpan: {exc}")
-    st.caption("Perhitungan gaji dan buku kas tersedia di menu Rekap. Impor, ekspor, dan backup belum tersedia.")
+    st.caption("Perhitungan gaji dan buku kas tersedia di menu Rekap; impor Excel di menu Impor Excel; ekspor dan backup di menu Ekspor & backup.")

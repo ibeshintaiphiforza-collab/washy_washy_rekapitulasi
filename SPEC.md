@@ -1,6 +1,6 @@
 # Spesifikasi dashboard rekap harian laundry
 
-Dokumen ini mencatat kebutuhan dan keputusan pemilik. Tahap 3 telah disetujui; tahap 4 dan impor Excel tahap 6 sudah dikerjakan dan menunggu persetujuan sebelum tahap berikutnya.
+Dokumen ini mencatat kebutuhan dan keputusan pemilik. Tahap 3, tahap 4, impor Excel tahap 6, tampilan rekap tahap 5, serta ekspor dan backup tahap 7 sudah dikerjakan dan menunggu persetujuan sebelum tahap berikutnya.
 
 ## Tujuan dan teknologi
 
@@ -55,9 +55,23 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 - Nama karyawan yang sudah ada dipakai kembali; tidak ada karyawan baru dengan nama sama.
 - Database dicadangkan ke `data\backup\` sebelum penyimpanan, dan penyimpanan hanya terjadi setelah pemilik menekan tombol konfirmasi.
 
+## Tampilan rekap mingguan (tahap 5)
+
+- Pilihan minggu dengan rentang Minggu–Sabtu, ditambah pilihan `Semua minggu`.
+- Ringkasan berisi omzet cash, omzet transfer, gaji, belanja, saldo minggu, saldo berjalan, dan transfer belum dibukukan.
+- Tabel harian, gaji per karyawan, serta grafik omzet dibanding pengeluaran.
+- Tampilan sederhana dan mudah dibaca, seluruh nominal dalam format Rupiah, misalnya `Rp1.536.100`.
+- Tampilan hanya membaca hasil perhitungan yang sudah ada; aturan perhitungan tidak diubah.
+
+## Ekspor dan backup (tahap 7)
+
+- Tombol unduh rekap dalam bentuk Excel untuk satu minggu atau semua data.
+- Berkas ekspor memuat lembar ringkasan mingguan, rincian harian, gaji per karyawan, dan keterangan; dibuat di memori dan tidak menyentuh Excel referensi milik pemilik.
+- Tombol backup database manual yang menyalin database ke `data\backup\laundry-YYYYMMDD-HHMMSS.sqlite3` tanpa mengubah database aslinya.
+- Petunjuk memulihkan backup ditampilkan pada halaman yang sama.
+
 ## Kebutuhan tambahan
 
-- Sediakan ekspor Excel dan backup database pada tahap lanjutan.
 - Kerjakan dan jelaskan pengujian tahap demi tahap, lalu tunggu persetujuan sebelum melanjutkan tahap berikutnya.
 - Keputusan tentang cara menangani tepat setengah rupiah dan tampilan minggu yang belum lengkap belum dirinci; jangan anggap sudah disetujui.
 
@@ -66,8 +80,9 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 1. Konfirmasi kebutuhan dan keputusan pemilik — selesai.
 2. Siapkan struktur aplikasi dan penyimpanan SQLite; lindungi Excel, database, dan secrets melalui `.gitignore`.
 3. Buat pengaturan karyawan dan tarif, serta input harian omzet, belanja, dan jam kerja.
-4. Terapkan perhitungan gaji, buku kas, total transfer Minggu–Sabtu pada Sabtu, saldo mingguan, dan saldo berjalan.
-5. Buat dashboard dan tampilan rekap yang mudah dipahami, sesuai keputusan yang disepakati.
-6. Tambahkan impor historis dengan pratinjau dan pencegahan duplikasi, ekspor Excel, dan backup database; uji perhitungan dan lengkapi petunjuk. — impor Excel dan backup otomatis sebelum impor sudah dikerjakan dan menunggu persetujuan; ekspor Excel dan backup manual belum dikerjakan.
+4. Terapkan perhitungan gaji, buku kas, total transfer Minggu–Sabtu pada Sabtu, saldo mingguan, dan saldo berjalan. — selesai, menunggu persetujuan.
+5. Buat dashboard dan tampilan rekap yang mudah dipahami, sesuai keputusan yang disepakati. — dikerjakan, menunggu persetujuan.
+6. Tambahkan impor historis dengan pratinjau dan pencegahan duplikasi; uji perhitungan dan lengkapi petunjuk. — dikerjakan dan sudah diuji pemilik; saldo berjalan per 22 Desember 2026 menunjukkan Rp1.536.100.
+7. Tambahkan ekspor Excel dan backup database manual beserta petunjuk pemulihan. — dikerjakan, menunggu persetujuan.
 
-**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan sebelum tahap 5; impor Excel tahap 6 dikerjakan dan menunggu persetujuan.**
+**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan; impor Excel tahap 6 sudah diuji pemilik; tampilan rekap tahap 5 dan ekspor serta backup tahap 7 dikerjakan dan menunggu persetujuan.**
