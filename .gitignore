@@ -20,6 +20,7 @@
 .streamlit/secrets.toml
 secrets.toml
 secrets.*
+!.streamlit/secrets.toml.example
 .venv/
 venv/
 __pycache__/

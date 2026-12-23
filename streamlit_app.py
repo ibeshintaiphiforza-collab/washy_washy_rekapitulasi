@@ -1,5 +1,6 @@
-import sqlite3
+import tempfile
 from datetime import date, time, timedelta
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -27,7 +28,7 @@ from analysis import (
     summarise,
     weekday_averages,
 )
-from database import DATABASE_PATH, employees, initialize_database, load_day, save_day, save_employee
+from database import DATABASE_PATH, DB_ERROR, backend_name, is_postgres, employees, initialize_database, load_day, save_day, save_employee
 from database import cash_counts, delete_cash_count, save_cash_count, save_day_note
 from database import delete_routine_cost, save_routine_cost
 from excel_import import WARNING, apply_import, build_preview, read_workbook
@@ -69,6 +70,10 @@ from payslip import (
 )
 from weekly_summary import day_lines as summary_day_lines
 from weekly_summary import week_summary_from_report
+from auth import logout, require_login, session_active
+from backup_download import build_backup, restore_instructions
+from migrasi_online import apply_import as apply_online_import
+from migrasi_online import preview as preview_online, read_source, reconcile
 from routine_cost import (
     SUGGESTIONS as ROUTINE_SUGGESTIONS,
     daily_rows as routine_daily_rows,
@@ -96,6 +101,12 @@ MENU = [
     ("Impor Excel", ":material/upload_file:"),
     ("Ekspor & backup", ":material/download:"),
     ("Pengingat", ":material/notifications_active:"),
+]
+
+# Menu tambahan yang hanya muncul di versi online.
+ONLINE_MENU = [
+    ("Unduh backup", ":material/cloud_download:"),
+    ("Impor data lokal", ":material/database_upload:"),
 ]
 
 APP_CSS = """
@@ -194,10 +205,14 @@ APP_CSS = """
 
 st.html("<style>" + APP_CSS + "</style>")
 
+# Pintu masuk versi online: kata sandi diperiksa lebih dahulu, sebelum
+# database dan data apa pun disentuh.
+require_login()
+
 try:
     initialize_database()
-except (OSError, sqlite3.Error):
-    st.error("Database lokal tidak dapat disiapkan. Periksa izin folder aplikasi.")
+except (OSError, DB_ERROR):
+    st.error("Database tidak dapat disiapkan. Periksa izin folder aplikasi atau alamat database online.")
     st.stop()
 
 st.title("Washy Washy Laundry")
@@ -230,6 +245,24 @@ with st.sidebar:
                 args=(_name,),
                 width="stretch",
             )
+        if is_postgres():
+            for _name, _icon in ONLINE_MENU:
+                _active = st.session_state["page"] == _name
+                st.button(
+                    _name,
+                    key=f"nav-{'on' if _active else 'off'}-{_slug(_name)}",
+                    icon=_icon,
+                    type="primary" if _active else "secondary",
+                    on_click=_go,
+                    args=(_name,),
+                    width="stretch",
+                )
+    if session_active():
+        st.divider()
+        st.caption(f"Database: {backend_name()}")
+        if st.button("Keluar", icon=":material/logout:", width="stretch"):
+            logout()
+            st.rerun()
 
 page = st.session_state["page"]
 
@@ -568,7 +601,7 @@ if page == "Cocokkan kas":
             st.session_state["cash-result"] = snapshot
             st.session_state["cash-result-date"] = check_date.isoformat()
             st.success("Pemeriksaan kas tersimpan di riwayat.")
-        except (ValueError, sqlite3.Error) as exc:
+        except (ValueError, DB_ERROR) as exc:
             st.error(f"Tidak dapat menyimpan: {exc}")
 
     if "cash-result" in st.session_state:
@@ -616,7 +649,7 @@ if page == "Cocokkan kas":
                     delete_cash_count(chosen)
                     st.success("Riwayat dihapus.")
                     st.rerun()
-                except (ValueError, sqlite3.Error) as exc:
+                except (ValueError, DB_ERROR) as exc:
                     st.error(f"Tidak dapat menghapus: {exc}")
     st.caption("Riwayat lama tidak pernah dihapus otomatis; setiap pemeriksaan disimpan sebagai baris baru.")
     st.stop()
@@ -649,7 +682,7 @@ if page == "Biaya rutin":
                     save_routine_cost(name, int(amount), start_month, end_month, True, note)
                     st.success("Biaya rutin ditambahkan.")
                     st.rerun()
-                except (ValueError, sqlite3.Error) as exc:
+                except (ValueError, DB_ERROR) as exc:
                     st.error(f"Tidak dapat menyimpan: {exc}")
 
     if not costs:
@@ -733,14 +766,14 @@ if page == "Biaya rutin":
                                   edit_note, person["id"])
                 st.success("Biaya rutin diperbarui.")
                 st.rerun()
-            except (ValueError, sqlite3.Error) as exc:
+            except (ValueError, DB_ERROR) as exc:
                 st.error(f"Tidak dapat menyimpan: {exc}")
         if delete_clicked:
             try:
                 delete_routine_cost(person["id"])
                 st.success("Biaya rutin dihapus.")
                 st.rerun()
-            except (ValueError, sqlite3.Error) as exc:
+            except (ValueError, DB_ERROR) as exc:
                 st.error(f"Tidak dapat menghapus: {exc}")
 
     st.subheader("5. Bagian per hari")
@@ -1192,7 +1225,7 @@ if page == "Slip gaji":
                         save_payslip(chosen_start, item["employee_id"], item["net"])
                     st.success(f'Gaji minggu {labels[chosen_start]} ditandai sudah dibayar.')
                     st.rerun()
-                except (ValueError, sqlite3.Error) as exc:
+                except (ValueError, DB_ERROR) as exc:
                     st.error(f"Tidak dapat menyimpan: {exc}")
         else:
             st.caption("Semua karyawan pada minggu ini sudah ditandai dibayar.")
@@ -1207,7 +1240,7 @@ if page == "Slip gaji":
                         delete_payslip(chosen_start, item["employee_id"])
                     st.success(f'Tanda dibayar minggu {labels[chosen_start]} dibatalkan.')
                     st.rerun()
-                except (ValueError, sqlite3.Error) as exc:
+                except (ValueError, DB_ERROR) as exc:
                     st.error(f"Tidak dapat menghapus: {exc}")
 
         st.divider()
@@ -1242,7 +1275,7 @@ if page == "Slip gaji":
                         save_payslip(chosen_start, picked, item["net"], note)
                         st.success(f'Gaji {item["name"]} ditandai sudah dibayar.')
                         st.rerun()
-                    except (ValueError, sqlite3.Error) as exc:
+                    except (ValueError, DB_ERROR) as exc:
                         st.error(f"Tidak dapat menyimpan: {exc}")
             with right:
                 if st.button(
@@ -1255,7 +1288,7 @@ if page == "Slip gaji":
                         delete_payslip(chosen_start, picked)
                         st.success(f'Tanda dibayar {item["name"]} dibatalkan.')
                         st.rerun()
-                    except (ValueError, sqlite3.Error) as exc:
+                    except (ValueError, DB_ERROR) as exc:
                         st.error(f"Tidak dapat menghapus: {exc}")
             st.caption(
                 f'Nominal yang dicatat: **{rupiah(item["net"])}**'
@@ -1300,7 +1333,7 @@ if page == "Slip gaji":
                 save_kasbon(kasbon_date.isoformat(), kasbon_person, int(kasbon_amount), kasbon_note)
                 st.success("Kasbon dicatat.")
                 st.rerun()
-            except (ValueError, sqlite3.Error) as exc:
+            except (ValueError, DB_ERROR) as exc:
                 st.error(f"Tidak dapat menyimpan: {exc}")
 
     if week_kasbon:
@@ -1363,7 +1396,7 @@ if page == "Slip gaji":
                     delete_kasbon(removal)
                     st.success("Kasbon dihapus.")
                     st.rerun()
-                except (ValueError, sqlite3.Error) as exc:
+                except (ValueError, DB_ERROR) as exc:
                     st.error(f"Tidak dapat menghapus: {exc}")
 
             summary = kasbon_summary(all_kasbon)
@@ -1601,7 +1634,7 @@ if page == "Pengingat":
                     save_day_note(picked, True, closed_note)
                     st.success(f"{options[picked]} ditandai libur dan tidak lagi dihitung sebagai tanggal tertinggal.")
                     st.rerun()
-                except sqlite3.Error as exc:
+                except DB_ERROR as exc:
                     st.error(f"Tidak dapat menyimpan: {exc}")
 
     closed = closed_dates()
@@ -1622,10 +1655,20 @@ if page == "Pengingat":
                     save_day_note(picked, False, "")
                     st.success("Tanda libur dibatalkan; tanggal ini kembali diingatkan bila masih kosong.")
                     st.rerun()
-                except sqlite3.Error as exc:
+                except DB_ERROR as exc:
                     st.error(f"Tidak dapat menyimpan: {exc}")
 
     st.divider()
+    if is_postgres():
+        st.subheader("2. Backup")
+        st.caption(
+            "Versi online tidak menyimpan backup ke folder Google Drive. Sebagai gantinya, "
+            "buka menu **Unduh backup** untuk mengunduh satu berkas berisi seluruh data."
+        )
+        st.info("Buka menu **Unduh backup** di sidebar untuk menyimpan salinan data ke komputer Anda.")
+        st.caption(f"Database aplikasi: {backend_name()}")
+        st.stop()
+
     st.subheader("2. Backup otomatis")
     settings = load_backup_settings()
     st.caption(
@@ -1748,6 +1791,179 @@ if page == "Ekspor & backup":
         )
     st.stop()
 
+if page == "Unduh backup":
+    st.header("Unduh backup lengkap")
+    st.caption(
+        "Unduh satu berkas berisi seluruh data usaha. Berkas ini bisa dipakai untuk memulihkan "
+        "data kapan saja, jadi simpanlah di dua tempat berbeda."
+    )
+    st.info(
+        "Versi online tidak menyimpan backup otomatis ke folder Google Drive. "
+        "Gunakan tombol di bawah ini secara berkala, misalnya setiap akhir minggu."
+    )
+    if st.button("Siapkan berkas backup", type="primary", icon=":material/cloud_download:"):
+        with st.spinner("Menyiapkan berkas backup..."):
+            try:
+                data, name, summary = build_backup()
+            except Exception as exc:
+                st.error(f"Backup gagal dibuat: {exc}")
+            else:
+                st.session_state["backup-data"] = data
+                st.session_state["backup-name"] = name
+                st.session_state["backup-summary"] = summary
+    if "backup-data" in st.session_state:
+        summary = st.session_state["backup-summary"]
+        _metrics(
+            [
+                ("Jumlah hari data", f"{summary['hari']}"),
+                ("Omzet cash", rupiah(summary["omzet_cash"])),
+                ("Total belanja", rupiah(summary["belanja"])),
+                ("Ukuran berkas", f"{summary['ukuran'] / 1024:.0f} KB"),
+            ]
+        )
+        st.download_button(
+            "Unduh berkas backup",
+            data=st.session_state["backup-data"],
+            file_name=st.session_state["backup-name"],
+            mime="application/octet-stream",
+            type="primary",
+            icon=":material/download:",
+        )
+        st.caption(
+            "Isi berkas: seluruh karyawan, omzet harian, belanja, absensi, slip gaji, kasbon, "
+            "biaya rutin, riwayat cocokkan kas, dan catatan tanggal."
+        )
+    with st.expander("Cara memulihkan dari berkas backup", expanded=True):
+        st.markdown(restore_instructions())
+    st.stop()
+
+if page == "Impor data lokal":
+    st.header("Impor data lokal")
+    st.caption(
+        "Pindahkan data dari komputer ke versi online. Berkas yang diunggah adalah hasil "
+        "backup aplikasi lokal, yaitu berkas `laundry-YYYYMMDD-HHMMSS.sqlite3` atau "
+        "`laundry.sqlite3`."
+    )
+    st.info(
+        "Langkahnya: unggah berkas, periksa pratinjau berapa baris yang akan masuk, "
+        "lalu simpan. Data yang sudah ada tidak akan digandakan."
+    )
+    uploaded = st.file_uploader("Berkas database lokal", type=["sqlite3", "sqlite", "db"])
+    if uploaded is not None:
+        try:
+            payload = uploaded.getvalue()
+        except Exception as exc:
+            payload = None
+            st.error(f"Berkas tidak dapat dibaca: {exc}")
+        if payload:
+            handle = tempfile.NamedTemporaryFile(suffix=".sqlite3", delete=False)
+            try:
+                handle.write(payload)
+                handle.close()
+                rows = read_source(Path(handle.name))
+            except Exception as exc:
+                rows = None
+                st.error(f"Berkas bukan database aplikasi: {exc}")
+            finally:
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+                try:
+                    Path(handle.name).unlink()
+                except OSError:
+                    pass
+            if rows is not None:
+                st.session_state["import-rows"] = rows
+
+    rows = st.session_state.get("import-rows")
+    if rows is not None:
+        st.divider()
+        st.subheader("1. Pratinjau")
+        try:
+            checks = preview_online(rows)
+        except Exception as exc:
+            checks = None
+            st.error(f"Tidak dapat membaca isi database online: {exc}")
+        if checks:
+            st.dataframe(
+                [
+                    {
+                        "Data": row["label"],
+                        "Di berkas": row["local"],
+                        "Sudah ada online": row["online"],
+                        "Akan ditambahkan": row["new"],
+                        "Dilewati": row["skipped"],
+                    }
+                    for row in checks
+                ],
+                hide_index=True,
+            )
+            akan = sum(row["new"] for row in checks)
+            if akan == 0:
+                st.success("Semua data di berkas ini sudah ada di versi online. Tidak ada yang perlu ditambahkan.")
+            else:
+                st.warning(f"Akan ditambahkan {akan} baris baru. Data yang sudah ada tidak diubah.")
+                st.divider()
+                st.subheader("2. Simpan ke versi online")
+                confirm = st.checkbox(
+                    "Saya sudah memeriksa pratinjau di atas dan ingin menyimpan data ini.",
+                    key="import-confirm",
+                )
+                if st.button("Simpan data", type="primary", disabled=not confirm, icon=":material/save:"):
+                    try:
+                        with st.spinner("Menyimpan data..."):
+                            result = apply_online_import(rows)
+                    except Exception as exc:
+                        st.error(f"Data tidak tersimpan: {exc}")
+                    else:
+                        masuk = sum(result["inserted"].values())
+                        st.success(f"Selesai. {masuk} baris baru tersimpan.")
+                        st.session_state["import-source"] = rows
+                        st.session_state.pop("import-rows", None)
+                        st.rerun()
+        if st.button("Batalkan berkas ini"):
+            st.session_state.pop("import-rows", None)
+            st.rerun()
+
+    sumber = st.session_state.get("import-source")
+    if sumber is not None:
+        st.divider()
+        st.subheader("2. Pencocokan angka")
+        st.caption(
+            "Angka versi online dibandingkan dengan berkas lokal yang diunggah. "
+            "Semua baris sebaiknya bertanda sama."
+        )
+        try:
+            baris = reconcile(sumber)
+        except Exception as exc:
+            baris = None
+            st.error(f"Tidak dapat membandingkan angka: {exc}")
+        if baris:
+            st.dataframe(
+                [
+                    {
+                        "Angka": row["label"],
+                        "Berkas lokal": row["local"],
+                        "Versi online": row["online"],
+                        "Sama": "ya" if row["match"] else "belum sama",
+                    }
+                    for row in baris
+                ],
+                hide_index=True,
+            )
+            if all(row["match"] for row in baris):
+                st.success("Seluruh angka sudah sama antara versi lokal dan versi online.")
+            else:
+                st.warning(
+                    "Ada angka yang belum sama. Biasanya karena data baru ditambahkan setelah "
+                    "berkas backup dibuat. Unggah berkas yang lebih baru bila perlu."
+                )
+        if st.button("Selesai, bersihkan berkas unggahan"):
+            st.session_state.pop("import-source", None)
+            st.rerun()
+    st.stop()
+
 if page == "Karyawan":
     st.header("Karyawan")
     options = {row["id"]: f'{row["name"]} (#{row["id"]})' for row in people}
@@ -1762,7 +1978,7 @@ if page == "Karyawan":
                 save_employee(name, rate, active, selected)
                 st.success("Karyawan tersimpan.")
                 st.rerun()
-            except (ValueError, sqlite3.Error) as exc:
+            except (ValueError, DB_ERROR) as exc:
                 st.error(f"Tidak dapat menyimpan: {exc}")
     st.caption("Nonaktifkan karyawan yang keluar; riwayat tetap tersimpan. Perubahan tarif hanya berlaku untuk catatan baru.")
 else:
@@ -1869,7 +2085,7 @@ else:
                 st.info(message)
             elif load_backup_settings()["enabled"]:
                 st.warning(f"Backup otomatis: {message}")
-        except (ValueError, sqlite3.Error) as exc:
+        except (ValueError, DB_ERROR) as exc:
             st.error(f"Data tidak disimpan: {exc}")
     st.caption("Perhitungan gaji dan buku kas tersedia di menu Rekap; impor Excel di menu Impor Excel; ekspor dan backup di menu Ekspor & backup.")
     st.caption("Pengaturan backup otomatis dan pengingat tanggal ada di menu Pengingat.")

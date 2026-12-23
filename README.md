@@ -2,6 +2,8 @@
 
 Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji dan buku kas. Tahap 5 menambahkan tampilan rekap per minggu pada menu **Rekap**, tahap 6 menambahkan menu **Impor Excel**, tahap 7 menambahkan menu **Ekspor & backup**, dan menu **Analisis** menambahkan pembacaan data tanpa mengubah apa pun. Fitur tambahan tahap A menambahkan menu **Cocokkan kas**, menu **Pengingat**, dan backup otomatis setiap kali data harian disimpan. Tahap B menambahkan menu **Biaya rutin** untuk perkiraan laba, dan tahap C menambahkan menu **Slip gaji** beserta ringkasan mingguan siap disalin ke WhatsApp.
 
+Versi online (Streamlit Community Cloud + Supabase Postgres) disiapkan di branch `online`. Cara memasang, memindahkan data, dan membuat backup ada di [`README-online.md`](README-online.md). Aturan perhitungannya sama persis dengan versi lokal.
+
 ## Tampilan
 
 Tampilan memakai tema gelap biru tua dengan aksen cyan dan ungu. Pengaturannya ada di `.streamlit/config.toml` (warna, huruf, dan ukuran) ditambah CSS di dalam `streamlit_app.py`. Semua itu hanya mengatur tampilan; perhitungan, database, impor, dan ekspor tidak berubah.

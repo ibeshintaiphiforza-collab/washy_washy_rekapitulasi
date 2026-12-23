@@ -7,6 +7,7 @@ import unittest
 from datetime import date, datetime, time
 from pathlib import Path
 
+import streamlit as st
 from openpyxl import Workbook, load_workbook
 
 from analysis import (
@@ -63,6 +64,7 @@ from database import (
     save_employee,
     save_routine_cost,
 )
+from database import PgCursor, PgRow, SCHEMA_VERSION, _translate
 from day_reminder import closed_dates, missing_dates, reminder_text
 from database import (
     delete_kasbon,
@@ -108,6 +110,9 @@ from payslip import (
 )
 from weekly_summary import daily_line, day_lines, week_summary_from_report, week_summary_text
 from report_export import backup_database, build_workbook
+from backup_download import build_backup, read_all, restore_instructions, write_sqlite
+from migrasi_online import COLUMNS, TABLES, apply_import as import_local, preview, read_source
+from migrasi_online import reconcile, totals as local_totals
 from routine_cost import (
     already_recorded,
     covers,
@@ -1561,6 +1566,242 @@ class CocokkanKasFixTests(unittest.TestCase):
             row = connection.execute(
                 "SELECT value FROM app_metadata WHERE key='schema_version'").fetchone()
             self.assertEqual(row[0], "5")
+
+
+class PgWrapperTests(unittest.TestCase):
+    """Pembungkus Postgres: penanda nilai, nama kolom, dan pembacaan baris.
+
+    Aplikasi lokal memakai SQLite, versi online memakai Postgres. Seluruh
+    modul perhitungan menulis SQL gaya SQLite (`?` sebagai penanda nilai dan
+    `row["nama"]` untuk membaca kolom). Pembungkus di `database.py` yang
+    menyamakan keduanya, jadi bagian ini diuji tanpa perlu server Postgres.
+    """
+
+    def test_question_marks_become_percent_s_placeholders(self):
+            self.assertEqual(
+                _translate("SELECT * FROM t WHERE a=? AND b=?"),
+                "SELECT * FROM t WHERE a=%s AND b=%s",
+            )
+
+    def test_percent_signs_are_escaped_so_like_patterns_stay_intact(self):
+            self.assertEqual(_translate("SELECT * FROM t WHERE name LIKE '100%'"),
+                             "SELECT * FROM t WHERE name LIKE '100%%'")
+
+    def test_a_row_can_be_read_by_column_name_and_by_number(self):
+            row = PgRow((1, "LULUK", 12000), ("id", "name", "hourly_rate"))
+            self.assertEqual(row["name"], "LULUK")
+            self.assertEqual(row["hourly_rate"], 12000)
+            self.assertEqual(row[0], 1)
+            self.assertEqual(tuple(row), (1, "LULUK", 12000))
+
+    def test_a_row_can_be_turned_into_a_dictionary_like_sqlite_rows(self):
+            row = PgRow((1, "LULUK"), ("id", "name"))
+            self.assertEqual(dict(row), {"id": 1, "name": "LULUK"})
+            self.assertEqual(row.keys(), ("id", "name"))
+            self.assertEqual(len(row), 2)
+
+    def test_an_unknown_column_name_raises_key_error_like_sqlite(self):
+            row = PgRow((1,), ("id",))
+            with self.assertRaises(KeyError):
+                row["tidak-ada"]
+
+    def test_the_cursor_exposes_lastrowid_as_none_to_catch_missed_places(self):
+            self.assertIsNone(PgCursor(None).lastrowid)
+
+    def test_schema_version_is_unchanged_by_the_online_work(self):
+            self.assertEqual(SCHEMA_VERSION, "5")
+
+
+class BackupDownloadTests(unittest.TestCase):
+    """Versi online mengganti backup folder G: dengan berkas yang diunduh."""
+
+    def setUp(self):
+            self._directory = tempfile.TemporaryDirectory()
+            self.addCleanup(self._directory.cleanup)
+            self.path = Path(self._directory.name) / "data.sqlite3"
+            initialize_database(self.path)
+            save_employee("LULUK", 6000, True, path=self.path)
+            self.luluk = employees(self.path)[0]["id"]
+            save_day("2026-12-06", 200000, 50000, [("Deterjen", 18000)],
+                     [(self.luluk, "08:00", "16:00", 6000)], self.path)
+
+    def test_read_all_returns_every_table(self):
+            rows = read_all(self.path)
+            self.assertEqual(set(rows), set(TABLES))
+            self.assertEqual(len(rows["employees"]), 1)
+            self.assertEqual(len(rows["daily_entries"]), 1)
+            self.assertEqual(len(rows["expenses"]), 1)
+            self.assertEqual(len(rows["shifts"]), 1)
+
+    def test_build_backup_returns_a_readable_database_file(self):
+            data, name, summary = build_backup(self.path)
+            self.assertTrue(data.startswith(b"SQLite format 3"))
+            self.assertTrue(name.startswith("washy-washy-backup-"))
+            self.assertTrue(name.endswith(".sqlite3"))
+            self.assertEqual(summary["hari"], 1)
+            self.assertEqual(summary["omzet_cash"], 200000)
+            self.assertEqual(summary["belanja"], 18000)
+            self.assertEqual(summary["ukuran"], len(data))
+
+    def test_the_downloaded_file_can_be_opened_again(self):
+            data, _, _ = build_backup(self.path)
+            target = Path(self._directory.name) / "unduhan.sqlite3"
+            target.write_bytes(data)
+            with closing(sqlite3.connect(target)) as connection:
+                self.assertEqual(
+                    connection.execute("SELECT COUNT(*) FROM daily_entries").fetchone()[0], 1)
+                self.assertEqual(
+                    connection.execute("SELECT name FROM employees").fetchone()[0], "LULUK")
+                version = dict(connection.execute("SELECT key, value FROM app_metadata"))
+                self.assertEqual(version["schema_version"], "5")
+
+    def test_the_backup_does_not_change_the_source_database(self):
+            before = read_all(self.path)
+            build_backup(self.path)
+            self.assertEqual(read_all(self.path), before)
+
+    def test_restore_instructions_mention_both_routes(self):
+            text = restore_instructions()
+            self.assertIn("laundry.sqlite3", text)
+            self.assertIn("Impor data lokal", text)
+
+
+class MigrationPreviewTests(unittest.TestCase):
+    """Pratinjau impor: mana yang baru, mana yang sudah ada, tanpa menulis."""
+
+    def setUp(self):
+            self._directory = tempfile.TemporaryDirectory()
+            self.addCleanup(self._directory.cleanup)
+            self.source = Path(self._directory.name) / "lokal.sqlite3"
+            self.target = Path(self._directory.name) / "online.sqlite3"
+            initialize_database(self.source)
+            initialize_database(self.target)
+            save_employee("LULUK", 6000, True, path=self.source)
+            self.luluk = employees(self.source)[0]["id"]
+            save_day("2026-12-06", 200000, 50000, [("Deterjen", 18000)],
+                     [(self.luluk, "08:00", "16:00", 6000)], self.source)
+
+    def test_read_source_reads_every_table_including_the_empty_ones(self):
+            rows = read_source(self.source)
+            self.assertEqual(set(rows), set(TABLES))
+            self.assertEqual(len(rows["employees"]), 1)
+            self.assertEqual(len(rows["shifts"]), 1)
+            self.assertEqual(rows["kasbon"], [])
+
+    def test_read_source_rejects_a_file_that_is_not_a_database(self):
+            broken = Path(self._directory.name) / "bukan.sqlite3"
+            broken.write_text("halo", encoding="utf-8")
+            with self.assertRaises(Exception):
+                read_source(broken)
+
+    def test_read_source_leaves_the_original_file_untouched(self):
+            before = self.source.read_bytes()
+            read_source(self.source)
+            self.assertEqual(self.source.read_bytes(), before)
+
+    def test_preview_counts_everything_as_new_on_an_empty_database(self):
+            rows = read_source(self.source)
+            checks = {row["table"]: row for row in preview(rows, self.target)}
+            self.assertEqual(checks["employees"]["new"], 1)
+            self.assertEqual(checks["daily_entries"]["new"], 1)
+            self.assertEqual(checks["expenses"]["new"], 1)
+            self.assertEqual(checks["shifts"]["new"], 1)
+            self.assertEqual(checks["kasbon"]["new"], 0)
+
+    def test_preview_writes_nothing(self):
+            rows = read_source(self.source)
+            preview(rows, self.target)
+            with closing(sqlite3.connect(self.target)) as connection:
+                self.assertEqual(
+                    connection.execute("SELECT COUNT(*) FROM employees").fetchone()[0], 0)
+
+    def test_totals_summarise_the_local_file(self):
+            summary = local_totals(read_source(self.source))
+            self.assertEqual(summary["hari"], 1)
+            self.assertEqual(summary["omzet_cash"], 200000)
+            self.assertEqual(summary["omzet_transfer"], 50000)
+            self.assertEqual(summary["belanja"], 18000)
+            self.assertEqual(summary["absensi"], 1)
+            self.assertEqual(summary["karyawan"], 1)
+
+    def test_reconcile_matches_when_the_target_already_holds_the_same_data(self):
+            rows = read_source(self.source)
+            write_sqlite(rows, self.target)
+            checks = {row["label"]: row for row in reconcile(rows, self.target)}
+            self.assertTrue(all(row["match"] for row in checks.values()))
+            self.assertEqual(checks["Omzet cash"]["online"], 200000)
+
+    def test_reconcile_reports_a_difference_when_the_target_is_empty(self):
+            rows = read_source(self.source)
+            checks = {row["label"]: row for row in reconcile(rows, self.target)}
+            self.assertFalse(checks["Jumlah hari data"]["match"])
+            self.assertEqual(checks["Jumlah hari data"]["online"], 0)
+
+    def test_import_refuses_to_run_on_the_local_sqlite_backend(self):
+            rows = read_source(self.source)
+            with self.assertRaises(Exception):
+                import_local(rows, self.target)
+
+
+class AuthGateTests(unittest.TestCase):
+    """Kata sandi: wajib di versi online, otomatis dilewati di lokal."""
+
+    def setUp(self):
+            import auth
+
+            self.auth = auth
+            self.addCleanup(self.auth.logout)
+            self.addCleanup(setattr, self.auth, "configured_password", self.auth.configured_password)
+            self.addCleanup(self.auth.logout)
+
+    def _password(self, value):
+            self.auth.configured_password = lambda: value
+            self.auth.logout()
+
+    def test_no_password_configured_means_no_gate_at_all(self):
+            self._password(None)
+            self.assertFalse(self.auth.login_required())
+            self.assertTrue(self.auth.check_password("apa saja"))
+
+    def test_a_password_configured_means_data_stays_locked(self):
+            self._password("rahasia")
+            self.assertTrue(self.auth.login_required())
+            self.assertFalse(self.auth.session_active())
+
+    def test_the_wrong_password_does_not_open_the_session(self):
+            self._password("rahasia")
+            self.assertFalse(self.auth.check_password("salah"))
+            self.assertFalse(self.auth.session_active())
+
+    def test_the_right_password_opens_the_session(self):
+            self._password("rahasia")
+            self.assertTrue(self.auth.check_password("rahasia"))
+            self.assertTrue(self.auth.session_active())
+
+    def test_the_session_expires_after_sixty_minutes(self):
+            self._password("rahasia")
+            self.auth.check_password("rahasia")
+            started = st.session_state[self.auth._KEY_TIME]
+            self.assertTrue(self.auth.session_active(now=started + 59 * 60))
+            self.assertFalse(self.auth.session_active(now=started + 61 * 60))
+
+    def test_logging_out_locks_the_data_again(self):
+            self._password("rahasia")
+            self.auth.check_password("rahasia")
+            self.auth.logout()
+            self.assertFalse(self.auth.session_active())
+
+    def test_five_wrong_attempts_start_a_five_minute_cooldown(self):
+            self._password("rahasia")
+            for _ in range(self.auth.MAX_ATTEMPTS):
+                self.auth.check_password("salah")
+            self.assertGreater(self.auth.cooldown_left(), 0)
+            self.assertFalse(self.auth.check_password("rahasia"))
+            self.assertFalse(self.auth.session_active())
+
+    def test_the_password_is_compared_without_leaking_its_length(self):
+            source = Path(__file__).with_name("auth.py").read_text(encoding="utf-8")
+            self.assertIn("hmac.compare_digest", source)
 
 
 if __name__ == "__main__":
