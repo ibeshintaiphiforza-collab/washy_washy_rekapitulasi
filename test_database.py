@@ -63,6 +63,14 @@ from database import (
     save_routine_cost,
 )
 from day_reminder import closed_dates, missing_dates, reminder_text
+from database import (
+    delete_kasbon,
+    delete_payslip,
+    kasbons,
+    payslips,
+    save_kasbon,
+    save_payslip,
+)
 from excel_import import DEFAULT_HOURLY_RATE, apply_import, build_preview, read_workbook
 from expense_categories import join_category, split_category
 from finance import (
@@ -80,6 +88,21 @@ from finance import (
     week_summary,
     worked_minutes,
 )
+from payslip import (
+    BELUM_DIBAYAR,
+    SUDAH_DIBAYAR,
+    advance_summary,
+    kasbon_rows,
+    kasbon_total,
+    payslip_rows,
+    slip_text,
+    status_text as slip_status_text,
+    totals as slip_totals,
+    unpaid,
+    week_bounds,
+    week_dates,
+)
+from weekly_summary import daily_line, day_lines, week_summary_from_report, week_summary_text
 from report_export import backup_database, build_workbook
 from routine_cost import (
     already_recorded,
@@ -271,7 +294,7 @@ class DatabaseTests(unittest.TestCase):
             initialize_database(path)
             with closing(sqlite3.connect(path)) as connection:
                 values = dict(connection.execute("SELECT key, value FROM app_metadata"))
-            self.assertEqual(values, {"schema_version": "4", "test": "tersimpan"})
+            self.assertEqual(values, {"schema_version": "5", "test": "tersimpan"})
 
     def test_daily_entry_retains_rate_and_replaces_expenses(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -335,8 +358,10 @@ class WeeklyViewTests(unittest.TestCase):
         week = build_report(self.path)["weeks"][0]
         rows = wage_by_employee(week)
         self.assertEqual([row["name"] for row in rows], ["Budi", "Ani"])
-        self.assertEqual(rows[0], {"name": "Budi", "minutes": 480, "wage": 96000, "days": 1})
-        self.assertEqual(rows[1], {"name": "Ani", "minutes": 720, "wage": 72000, "days": 2})
+        self.assertEqual(rows[0], {"name": "Budi", "minutes": 480, "wage": 96000, "days": 1,
+                                   "employee_id": rows[0]["employee_id"]})
+        self.assertEqual(rows[1], {"name": "Ani", "minutes": 720, "wage": 72000, "days": 2,
+                                   "employee_id": rows[1]["employee_id"]})
 
     def test_rupiah_and_date_helpers_use_indonesian_format(self):
         self.assertEqual(rupiah(1536100), "Rp1.536.100")
@@ -467,7 +492,7 @@ class ExportTests(unittest.TestCase):
         with closing(sqlite3.connect(target)) as connection:
             self.assertEqual(
                 connection.execute("SELECT value FROM app_metadata WHERE key='schema_version'").fetchone()[0],
-                "4",
+                "5",
             )
 
 
@@ -769,7 +794,7 @@ class StageAAutoBackupTests(unittest.TestCase):
         self.assertTrue(target.exists())
         self.assertEqual(target.parent, self.drive)
         with closing(sqlite3.connect(target)) as connection:
-            self.assertEqual(dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"], "4")
+            self.assertEqual(dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"], "5")
 
     def test_backup_keeps_only_the_newest_files(self):
         self.drive.mkdir(parents=True, exist_ok=True)
@@ -863,8 +888,8 @@ class StageASchemaTests(unittest.TestCase):
                 version = dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"]
                 entries = connection.execute("SELECT COUNT(*) FROM daily_entries").fetchone()[0]
                 expenses = connection.execute("SELECT COUNT(*) FROM expenses").fetchone()[0]
-            self.assertTrue({"cash_counts", "day_notes", "routine_costs"} <= tables)
-            self.assertEqual(version, "4")
+            self.assertTrue({"cash_counts", "day_notes", "routine_costs", "payslips", "kasbon"} <= tables)
+            self.assertEqual(version, "5")
             self.assertEqual((entries, expenses), (1, 1))
 
     def test_old_database_without_the_new_tables_still_upgrades(self):
@@ -882,8 +907,8 @@ class StageASchemaTests(unittest.TestCase):
                 tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 version = dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"]
                 cash = connection.execute("SELECT cash FROM daily_entries").fetchone()[0]
-            self.assertTrue({"cash_counts", "day_notes", "routine_costs"} <= tables)
-            self.assertEqual(version, "4")
+            self.assertTrue({"cash_counts", "day_notes", "routine_costs", "payslips", "kasbon"} <= tables)
+            self.assertEqual(version, "5")
             self.assertEqual(cash, 1000)
 
 
@@ -1058,6 +1083,278 @@ class StageBRoutineCostTests(unittest.TestCase):
         self.assertEqual(before, 100000 + 0 - 3000 - 48000)
         with closing(sqlite3.connect(self.path)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM expenses").fetchone()[0], 1)
+
+
+class StageCPayslipTests(unittest.TestCase):
+    """Tahap C fitur 5: slip gaji mingguan, tanda sudah dibayar, dan kasbon."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = Path(self._directory.name) / "data.sqlite3"
+        initialize_database(self.path)
+        save_employee("LULUK", 6000, True, path=self.path)
+        save_employee("SOLEH", 6000, True, path=self.path)
+        self.luluk = employees(self.path)[0]["id"]
+        self.soleh = employees(self.path)[1]["id"]
+        self.people = employees(self.path)
+
+    def _week(self):
+        """Minggu 6–12 Desember dengan dua karyawan bekerja."""
+        save_day("2026-12-06", 200000, 0, [], [(self.luluk, "08:00", "16:00", 6000)], self.path)
+        save_day("2026-12-07", 150000, 0, [], [(self.soleh, "08:00", "16:00", 6000)], self.path)
+        return build_report(self.path)["weeks"][0]
+
+    def test_week_helpers(self):
+        week = self._week()
+        self.assertEqual(week_bounds(week), ("2026-12-06", "2026-12-12"))
+        dates = week_dates(week)
+        self.assertEqual(len(dates), 7)
+        self.assertEqual(dates[0], "2026-12-06")
+        self.assertEqual(dates[-1], "2026-12-12")
+
+    def test_a_payslip_is_made_for_each_employee_with_hours(self):
+        week = self._week()
+        rows = payslip_rows(week, self.people, [], [])
+        self.assertEqual([row["name"] for row in rows], ["LULUK", "SOLEH"])
+        self.assertEqual(rows[0]["wage"], 48000)
+        self.assertEqual(rows[0]["net"], 48000)
+        self.assertEqual(rows[0]["kasbon"], 0)
+        self.assertEqual(rows[0]["status"], BELUM_DIBAYAR)
+        self.assertFalse(rows[0]["paid"])
+
+    def test_marking_as_paid_keeps_the_wage_the_same(self):
+        week = self._week()
+        before = build_report(self.path)["running_balance"]
+        save_payslip("2026-12-06", self.luluk, 48000, "dibayar tunai", path=self.path,
+                     paid_at="2026-12-06 20:00:00")
+        after = build_report(self.path)["running_balance"]
+        self.assertEqual(before, after)
+        rows = payslip_rows(week, self.people, [], payslips(self.path))
+        luluk = next(row for row in rows if row["name"] == "LULUK")
+        self.assertTrue(luluk["paid"])
+        self.assertEqual(luluk["status"], SUDAH_DIBAYAR)
+        self.assertEqual(luluk["paid_at"], "2026-12-06 20:00:00")
+        self.assertEqual(luluk["note"], "dibayar tunai")
+        self.assertEqual(luluk["wage"], 48000)
+
+    def test_one_slip_per_employee_per_week(self):
+        save_payslip("2026-12-06", self.luluk, 48000, path=self.path)
+        save_payslip("2026-12-06", self.luluk, 50000, "diperbaiki", path=self.path)
+        rows = payslips(self.path)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["amount"], 50000)
+        self.assertEqual(rows[0]["note"], "diperbaiki")
+
+    def test_deleting_a_slip_returns_the_row_to_unpaid(self):
+        save_payslip("2026-12-06", self.luluk, 48000, path=self.path)
+        delete_payslip("2026-12-06", self.luluk, self.path)
+        self.assertEqual(payslips(self.path), [])
+        with self.assertRaises(ValueError):
+            delete_payslip("2026-12-06", self.luluk, self.path)
+
+    def test_kasbon_is_deducted_once_from_the_payment_only(self):
+        week = self._week()
+        save_kasbon("2026-12-07", self.luluk, 20000, "buat sekolah", path=self.path)
+        rows = payslip_rows(week, self.people, kasbons(self.path), [])
+        luluk = next(row for row in rows if row["name"] == "LULUK")
+        self.assertEqual(luluk["wage"], 48000)
+        self.assertEqual(luluk["kasbon"], 20000)
+        self.assertEqual(luluk["net"], 28000)
+        total = slip_totals(rows)
+        self.assertEqual(total["wage"], 96000)
+        self.assertEqual(total["kasbon"], 20000)
+        self.assertEqual(total["net"], 76000)
+        self.assertEqual(total["remaining_advance"], 0)
+
+    def test_kasbon_does_not_change_the_running_balance(self):
+        self._week()
+        before = build_report(self.path)["running_balance"]
+        save_kasbon("2026-12-07", self.luluk, 20000, path=self.path)
+        save_payslip("2026-12-06", self.luluk, 48000, path=self.path)
+        after = build_report(self.path)["running_balance"]
+        self.assertEqual(before, after)
+
+    def test_kasbon_bigger_than_the_wage_never_makes_a_negative_payment(self):
+        week = self._week()
+        save_kasbon("2026-12-07", self.luluk, 100000, path=self.path)
+        rows = payslip_rows(week, self.people, kasbons(self.path), [])
+        luluk = next(row for row in rows if row["name"] == "LULUK")
+        self.assertEqual(luluk["net"], 0)
+        total = slip_totals(rows)
+        self.assertEqual(total["remaining_advance"], 52000)
+
+    def test_only_kasbon_inside_the_week_are_used(self):
+        week = self._week()
+        save_kasbon("2026-12-05", self.luluk, 10000, path=self.path)
+        save_kasbon("2026-12-13", self.luluk, 30000, path=self.path)
+        inside = kasbon_rows(week, kasbons(self.path))
+        self.assertEqual(inside, [])
+        self.assertEqual(kasbon_total(self.luluk, inside), 0)
+        save_kasbon("2026-12-09", self.luluk, 15000, path=self.path)
+        inside = kasbon_rows(week, kasbons(self.path))
+        self.assertEqual([item["amount"] for item in inside], [15000])
+        self.assertEqual(kasbon_total(self.luluk, inside), 15000)
+
+    def test_kasbon_of_another_employee_is_not_deducted(self):
+        week = self._week()
+        save_kasbon("2026-12-07", self.soleh, 20000, path=self.path)
+        rows = payslip_rows(week, self.people, kasbons(self.path), [])
+        luluk = next(row for row in rows if row["name"] == "LULUK")
+        self.assertEqual(luluk["kasbon"], 0)
+        self.assertEqual(luluk["net"], 48000)
+
+    def test_unpaid_lists_only_the_rows_left(self):
+        week = self._week()
+        rows = payslip_rows(week, self.people, [], [])
+        self.assertEqual(len(unpaid(rows)), 2)
+        save_payslip("2026-12-06", self.luluk, 48000, path=self.path)
+        rows = payslip_rows(week, self.people, [], payslips(self.path))
+        self.assertEqual([row["name"] for row in unpaid(rows)], ["SOLEH"])
+        self.assertIn("1 dari 2", slip_status_text(rows))
+        save_payslip("2026-12-06", self.soleh, 48000, path=self.path)
+        rows = payslip_rows(week, self.people, [], payslips(self.path))
+        self.assertTrue(slip_status_text(rows).startswith("Semua gaji"))
+
+    def test_status_text_for_an_empty_week(self):
+        week = build_report(self.path)["weeks"] if build_report(self.path)["weeks"] else None
+        self.assertIsNone(week)
+        self.assertIn("Belum ada jam kerja", slip_status_text([]))
+
+    def test_slip_text_contains_the_payment_lines(self):
+        week = self._week()
+        save_kasbon("2026-12-07", self.luluk, 20000, path=self.path)
+        save_payslip("2026-12-06", self.luluk, 28000, path=self.path)
+        rows = payslip_rows(week, self.people, kasbons(self.path), payslips(self.path))
+        text = slip_text(week, rows[0])
+        self.assertIn("SLIP GAJI MINGGUAN", text)
+        self.assertIn("LULUK", text)
+        self.assertIn("Rp48.000", text)
+        self.assertIn("-Rp20.000", text)
+        self.assertIn("Rp28.000", text)
+        self.assertIn("Sudah dibayar", text)
+        self.assertIn("8 jam 0 menit", text)
+
+    def test_advance_summary_totals_each_employee(self):
+        save_kasbon("2026-12-07", self.luluk, 20000, path=self.path)
+        save_kasbon("2026-12-08", self.luluk, 5000, path=self.path)
+        save_kasbon("2026-12-09", self.soleh, 12000, path=self.path)
+        summary = advance_summary(kasbons(self.path))
+        self.assertEqual(summary[0]["employee_id"], self.luluk)
+        self.assertEqual(summary[0]["amount"], 25000)
+        self.assertEqual(summary[0]["count"], 2)
+        self.assertEqual(summary[0]["last"], "2026-12-08")
+        self.assertEqual(summary[1]["amount"], 12000)
+
+    def test_deleting_a_kasbon(self):
+        kasbon_id = save_kasbon("2026-12-07", self.luluk, 20000, path=self.path)
+        delete_kasbon(kasbon_id, self.path)
+        self.assertEqual(kasbons(self.path), [])
+        with self.assertRaises(ValueError):
+            delete_kasbon(kasbon_id, self.path)
+
+    def test_invalid_payslip_and_kasbon_are_rejected(self):
+        with self.assertRaises(ValueError):
+            save_payslip("06-12-2026", self.luluk, 48000, path=self.path)
+        with self.assertRaises(ValueError):
+            save_payslip("2026-12-06", self.luluk, -1, path=self.path)
+        with self.assertRaises(ValueError):
+            save_kasbon("2026-12-07", self.luluk, 0, path=self.path)
+        with self.assertRaises(ValueError):
+            save_kasbon("07/12/2026", self.luluk, 1000, path=self.path)
+
+    def test_schema_version_is_five(self):
+        with closing(sqlite3.connect(self.path)) as connection:
+            row = connection.execute(
+                "SELECT value FROM app_metadata WHERE key='schema_version'").fetchone()
+            self.assertEqual(row[0], "5")
+            tables = {item[0] for item in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertIn("payslips", tables)
+            self.assertIn("kasbon", tables)
+
+
+class StageCWeeklySummaryTests(unittest.TestCase):
+    """Tahap C fitur 6: ringkasan mingguan siap disalin ke WhatsApp."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = Path(self._directory.name) / "data.sqlite3"
+        initialize_database(self.path)
+        save_employee("LULUK", 6000, True, path=self.path)
+        self.luluk = employees(self.path)[0]["id"]
+        self.people = employees(self.path)
+        save_day("2026-12-06", 200000, 50000, [("Sabun", 10000)],
+                 [(self.luluk, "08:00", "16:00", 6000)], self.path)
+
+    def _week(self):
+        return build_report(self.path)["weeks"][0]
+
+    def test_summary_has_the_main_numbers(self):
+        week = self._week()
+        text = week_summary_text(week)
+        self.assertIn("WASHY WASHY LAUNDRY", text)
+        self.assertIn("Rekap mingguan 6 Desember – 12 Desember", text)
+        self.assertIn("Omzet cash: Rp200.000", text)
+        self.assertIn("Omzet transfer: Rp50.000", text)
+        self.assertIn("Total omzet: Rp250.000", text)
+        self.assertIn("Gaji: Rp48.000", text)
+        self.assertIn("Belanja: Rp10.000", text)
+        self.assertIn("Saldo minggu: Rp142.000", text)
+        self.assertIn("Saldo berjalan: Rp142.000", text)
+        self.assertIn("belum dibukukan", text)
+
+    def test_summary_has_no_markdown_marks(self):
+        text = week_summary_text(self._week())
+        self.assertNotIn("**", text)
+        self.assertNotIn("|", text)
+
+    def test_summary_lists_the_employees_and_their_status(self):
+        week = self._week()
+        rows = payslip_rows(week, self.people, [], [])
+        text = week_summary_text(week, rows)
+        self.assertIn("Gaji per karyawan", text)
+        self.assertIn("- LULUK: Rp48.000 – Belum dibayar", text)
+        self.assertIn("Total diterima karyawan: Rp48.000", text)
+
+    def test_summary_shows_a_kasbon_deduction(self):
+        week = self._week()
+        save_kasbon("2026-12-06", self.luluk, 20000, path=self.path)
+        rows = payslip_rows(week, self.people, kasbons(self.path), [])
+        text = week_summary_text(week, rows)
+        self.assertIn("kasbon Rp20.000", text)
+        self.assertIn("diterima Rp28.000", text)
+        self.assertIn("Total diterima karyawan: Rp28.000", text)
+
+    def test_summary_from_report_finds_the_week(self):
+        report = build_report(self.path)
+        text = week_summary_from_report(report, "2026-12-06", self.people, [], [])
+        self.assertIn("Total omzet: Rp250.000", text)
+        self.assertEqual(week_summary_from_report(report, "2026-11-01", self.people, [], []), "")
+
+    def test_summary_marks_a_booked_transfer(self):
+        save_day("2026-12-12", 0, 300000, [], [], self.path)
+        week = build_report(self.path)["weeks"][0]
+        self.assertTrue(week["booked"])
+        text = week_summary_text(week)
+        self.assertIn("(dibukukan Sabtu)", text)
+        self.assertNotIn("belum dibukukan", text)
+
+    def test_daily_lines(self):
+        week = self._week()
+        lines = day_lines(week)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("masuk Rp200.000", lines[0])
+        self.assertIn("keluar Rp58.000", lines[0])
+        self.assertEqual(daily_line(week["days"][0]), lines[0])
+
+    def test_summary_does_not_change_the_database(self):
+        before = build_report(self.path)["running_balance"]
+        week_summary_text(self._week())
+        self.assertEqual(build_report(self.path)["running_balance"], before)
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM daily_entries").fetchone()[0], 1)
 
 
 if __name__ == "__main__":

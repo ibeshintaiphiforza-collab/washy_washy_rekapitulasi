@@ -1,12 +1,12 @@
 # Rekap laundry
 
-Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji dan buku kas. Tahap 5 menambahkan tampilan rekap per minggu pada menu **Rekap**, tahap 6 menambahkan menu **Impor Excel**, tahap 7 menambahkan menu **Ekspor & backup**, dan menu **Analisis** menambahkan pembacaan data tanpa mengubah apa pun. Fitur tambahan tahap A menambahkan menu **Cocokkan kas**, menu **Pengingat**, dan backup otomatis setiap kali data harian disimpan.
+Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji dan buku kas. Tahap 5 menambahkan tampilan rekap per minggu pada menu **Rekap**, tahap 6 menambahkan menu **Impor Excel**, tahap 7 menambahkan menu **Ekspor & backup**, dan menu **Analisis** menambahkan pembacaan data tanpa mengubah apa pun. Fitur tambahan tahap A menambahkan menu **Cocokkan kas**, menu **Pengingat**, dan backup otomatis setiap kali data harian disimpan. Tahap B menambahkan menu **Biaya rutin** untuk perkiraan laba, dan tahap C menambahkan menu **Slip gaji** beserta ringkasan mingguan siap disalin ke WhatsApp.
 
 ## Tampilan
 
 Tampilan memakai tema gelap biru tua dengan aksen cyan dan ungu. Pengaturannya ada di `.streamlit/config.toml` (warna, huruf, dan ukuran) ditambah CSS di dalam `streamlit_app.py`. Semua itu hanya mengatur tampilan; perhitungan, database, impor, dan ekspor tidak berubah.
 
-Menu di sidebar berupa tombol besar berikon: **Rekap**, **Analisis**, **Cocokkan kas**, **Input harian**, **Karyawan**, **Impor Excel**, **Ekspor & backup**, dan **Pengingat**. Menu yang sedang dibuka menyala. Halaman **Rekap** menampilkan saldo berjalan paling menonjol, kartu ringkasan, grafik interaktif, dan tabel. Halaman **Input harian** mengelompokkan omzet, belanja, dan jam kerja.
+Menu di sidebar berupa tombol besar berikon: **Rekap**, **Analisis**, **Slip gaji**, **Cocokkan kas**, **Biaya rutin**, **Input harian**, **Karyawan**, **Impor Excel**, **Ekspor & backup**, dan **Pengingat**. Menu yang sedang dibuka menyala. Halaman **Rekap** menampilkan saldo berjalan paling menonjol, kartu ringkasan, grafik interaktif, dan tabel. Halaman **Input harian** mengelompokkan omzet, belanja, dan jam kerja.
 
 Setelah mengubah `.streamlit/config.toml` atau berkas Python, hentikan aplikasi dengan `Ctrl+C` lalu jalankan ulang `python -m streamlit run streamlit_app.py` agar tema baru terbaca.
 
@@ -23,7 +23,8 @@ Setelah mengubah `.streamlit/config.toml` atau berkas Python, hentikan aplikasi 
 9. Buka **Ekspor & backup** untuk mengunduh rekap sebagai berkas Excel baru (satu minggu atau semua data) atau membuat cadangan database manual.
 10. Buka **Cocokkan kas** untuk memeriksa uang fisik. Isi uang di laci dan uang laundry di rekening, lihat selisihnya beserta keadaan **Cocok**, **Lebih**, atau **Kurang**, beri catatan, lalu simpan. Riwayat pemeriksaan tampil di bawah dan bisa dihapus satu per satu.
 11. Buka **Pengingat** untuk melihat tanggal yang belum diisi, menandai tanggal sebagai **toko libur**, mengubah pengaturan backup otomatis, atau membuat backup sekarang. Peringatan singkat juga muncul di halaman **Rekap**.
-12. Database lokal tersimpan di `data\laundry.sqlite3`. Untuk menghentikan aplikasi, kembali ke terminal dan tekan `Ctrl+C`.
+12. Buka **Slip gaji** untuk membuat slip gaji mingguan per karyawan. Pilih minggu (Minggu–Sabtu), lihat tabel gaji, kasbon, dan jumlah yang diterima beserta baris `TOTAL`, lalu tandai tiap karyawan dengan **Tandai sudah dibayar**. Tambahkan kasbon pada bagian **Kasbon karyawan**; nominalnya otomatis dipotong dari gaji minggu tempat tanggal kasbon berada. Slip per karyawan bisa disalin atau diunduh sebagai berkas `.txt`. Bagian **Ringkasan siap kirim ke WhatsApp** menyediakan teks polos yang siap ditempel. Gaji dibayarkan setiap hari Minggu. Menandai dibayar dan menambah kasbon **tidak mengubah saldo** karena keduanya hanya catatan pembayaran.
+13. Database lokal tersimpan di `data\laundry.sqlite3`. Untuk menghentikan aplikasi, kembali ke terminal dan tekan `Ctrl+C`.
 
 ## Menu Impor Excel
 
@@ -97,4 +98,21 @@ Perilaku impor:
 
 - Tabel baru `routine_costs`; `schema_version` menjadi `"4"`. Tabel lama dan aturan perhitungan tidak diubah, dan database lama otomatis mendapat tabel baru tanpa kehilangan data.
 
-Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, aturan impor Excel, perhitungan menu Analisis, fitur tambahan tahap A (pencocokan kas, backup otomatis, dan pengingat tanggal), serta fitur tambahan tahap B (biaya rutin bulanan dan perkiraan laba di menu Analisis). File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.
+## Fitur tambahan tahap C
+
+### Menu Slip gaji
+
+- Untuk membuat slip gaji mingguan per karyawan. Pilih minggu pembukuan (Minggu–Sabtu), lalu lihat satu baris per karyawan berisi hari kerja, jam kerja, gaji, kasbon, jumlah yang diterima, dan status pembayarannya, ditutup baris `TOTAL`.
+- Tombol **Tandai sudah dibayar** menyimpan bukti pembayaran beserta catatan dan waktunya. Tombol **Batalkan tanda dibayar** menghapus bukti itu. Satu karyawan hanya punya satu slip per minggu.
+- Gaji karyawan dibayarkan **setiap hari Minggu**.
+- Bagian **Kasbon karyawan** mencatat uang yang diambil karyawan lebih dahulu. Kasbon dipotong dari gaji minggu tempat tanggalnya berada, jadi `Diterima = gaji − kasbon`. Bila kasbon lebih besar daripada gaji, sisanya dilaporkan sebagai `Sisa kasbon melebihi gaji` untuk dipotong minggu berikutnya dan jumlah yang diterima tidak pernah negatif.
+- Bagian **Slip siap disalin atau dicetak** menampilkan slip satu karyawan sebagai teks sederhana yang bisa disalin atau diunduh sebagai berkas `.txt`.
+- Bagian **Ringkasan siap kirim ke WhatsApp** menyusun teks polos berisi omzet cash, omzet transfer, total omzet, gaji, belanja, saldo minggu, saldo berjalan, keadaan transfer, jumlah hari berisi data, dan daftar gaji per karyawan beserta kasbon dan status pembayarannya. Teks bisa disalin langsung atau diunduh sebagai berkas `.txt`, dan rincian harian tersedia lewat tombol **Rincian harian**.
+- **Gaji dan kasbon tidak mengurangi saldo dua kali.** Gaji sudah menjadi pengeluaran pada perhitungan tahap 4, sehingga slip dan kasbon hanya catatan: keduanya tidak pernah masuk ke tabel belanja, tidak mengubah buku kas, dan tidak mengubah saldo mingguan maupun saldo berjalan. Test khusus membuktikan saldo berjalan tidak berubah setelah keduanya disimpan.
+- Angka pada ringkasan diambil dari perhitungan yang sama dengan menu **Rekap**, jadi tidak ada perhitungan baru. Bila minggu yang dipilih tidak punya data, aplikasi mengatakannya dan tidak mengarang angka.
+
+### Susunan database tahap C
+
+- Tabel baru `payslips` (satu slip per karyawan per minggu) dan `kasbon`; `schema_version` menjadi `"5"`. Tabel lama dan aturan perhitungan tidak diubah, dan database lama otomatis mendapat tabel baru tanpa kehilangan data.
+
+Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, aturan impor Excel, perhitungan menu Analisis, fitur tambahan tahap A (pencocokan kas, backup otomatis, dan pengingat tanggal), fitur tambahan tahap B (biaya rutin bulanan dan perkiraan laba di menu Analisis), serta fitur tambahan tahap C (slip gaji, tanda sudah dibayar, kasbon, dan ringkasan WhatsApp). File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.

@@ -1,0 +1,100 @@
+"""Tahap C - ringkasan mingguan siap disalin ke WhatsApp.
+
+Modul ini hanya menyusun teks dari hasil :func:`finance.build_report` dan
+:mod:`payslip`; tidak ada aturan perhitungan tahap 4 yang diubah dan tidak
+ada data yang ditulis ke database. Teks dibuat polos tanpa tanda bintang
+supaya tampil rapi saat ditempel di WhatsApp.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+from finance import MONTH_NAMES, human_date, rupiah, week_summary
+from payslip import payslip_rows, totals as slip_totals
+
+JUDUL = "WASHY WASHY LAUNDRY"
+
+
+def _month(value: date) -> str:
+    return MONTH_NAMES[value.month - 1]
+
+
+def _line(label: str, value: str) -> str:
+    return f"{label}: {value}"
+
+
+def week_summary_text(week: dict, slips: list[dict] | None = None) -> str:
+    """Ringkasan satu minggu pembukuan dalam bentuk teks siap kirim.
+
+    Bagian gaji hanya menyebut gaji mingguan dan sisa setelah kasbon; angka
+    gaji tetap satu kali seperti pada buku kas, jadi tidak ada pengurangan
+    berganda.
+    """
+    summary = week_summary(week)
+    start = date.fromisoformat(week["start"])
+    end = date.fromisoformat(week["end"])
+    lines = [
+        JUDUL,
+        f"Rekap mingguan {start.day} {_month(start)} – {end.day} {_month(end)}",
+        "",
+        _line("Omzet cash", rupiah(summary["cash"])),
+        _line("Omzet transfer", rupiah(summary["transfer"])),
+        _line("Total omzet", rupiah(summary["cash"] + summary["transfer"])),
+        _line("Gaji", rupiah(summary["wage"])),
+        _line("Belanja", rupiah(summary["shopping"])),
+        _line("Saldo minggu", rupiah(summary["closing"])),
+        _line("Saldo berjalan", rupiah(summary["running"])),
+    ]
+    if summary["booked"]:
+        lines.append(_line("Transfer", f"{rupiah(summary['transfer'])} (dibukukan Sabtu)"))
+    elif summary["transfer"]:
+        lines.append(_line("Transfer", f"{rupiah(summary['transfer'])} (belum dibukukan)"))
+    if week["days"]:
+        lines.append(_line("Hari dengan data", f"{len(week['days'])} hari"))
+
+    if slips:
+        lines.append("")
+        lines.append("Gaji per karyawan")
+        for row in slips:
+            if row["kasbon"]:
+                lines.append(
+                    f"- {row['name']}: {rupiah(row['wage'])} "
+                    f"(kasbon {rupiah(row['kasbon'])}, diterima {rupiah(row['net'])}) "
+                    f"– {row['status']}"
+                )
+            else:
+                lines.append(f"- {row['name']}: {rupiah(row['wage'])} – {row['status']}")
+        total = slip_totals(slips)
+        lines.append(_line("Total diterima karyawan", rupiah(total["net"])))
+        if total["remaining_advance"]:
+            lines.append(_line("Sisa kasbon melebihi gaji", rupiah(total["remaining_advance"])))
+
+    lines.append("")
+    lines.append("Dibuat otomatis oleh aplikasi Washy Washy Laundry.")
+    return "\n".join(lines)
+
+
+def week_summary_from_report(report: dict, week_start: str, people, kasbons,
+                             slips) -> str:
+    """Ringkasan satu minggu yang dipilih dari hasil :func:`finance.build_report`.
+
+    Mengembalikan teks kosong bila minggu tersebut tidak ada, supaya pemanggil
+    dapat menampilkan pesan yang jelas tanpa mengarang angka.
+    """
+    week = next((item for item in report["weeks"] if item["start"] == week_start), None)
+    if week is None:
+        return ""
+    rows = payslip_rows(week, people, list(kasbons), slips)
+    return week_summary_text(week, rows)
+
+
+def daily_line(day: dict) -> str:
+    """Satu baris singkat untuk satu tanggal, dipakai pada ringkasan panjang."""
+    return (f"{human_date(day['date'])}: masuk {rupiah(day['income'])}, "
+            f"keluar {rupiah(day['expense'])}, saldo {rupiah(day['running'])}")
+
+
+def day_lines(week: dict) -> list[str]:
+    """Baris rincian harian satu minggu untuk ringkasan panjang."""
+    return [daily_line(day) for day in week["days"]]

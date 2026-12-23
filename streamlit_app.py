@@ -54,6 +54,18 @@ from auto_backup import (
 )
 from cash_match import compare as compare_cash, expected_cash, history_rows, status_text, unbooked_transfer
 from day_reminder import closed_dates, missing_dates, reminder_text
+from database import delete_kasbon, delete_payslip, kasbons, payslips, save_kasbon, save_payslip
+from payslip import (
+    advance_summary as kasbon_summary,
+    kasbon_rows,
+    payslip_rows,
+    slip_text,
+    status_text as slip_status_text,
+    totals as slip_totals,
+    week_bounds,
+)
+from weekly_summary import day_lines as summary_day_lines
+from weekly_summary import week_summary_from_report
 from routine_cost import (
     SUGGESTIONS as ROUTINE_SUGGESTIONS,
     daily_rows as routine_daily_rows,
@@ -73,6 +85,7 @@ st.set_page_config(
 MENU = [
     ("Rekap", ":material/insights:"),
     ("Analisis", ":material/query_stats:"),
+    ("Slip gaji", ":material/receipt_long:"),
     ("Cocokkan kas", ":material/account_balance_wallet:"),
     ("Biaya rutin", ":material/event_repeat:"),
     ("Input harian", ":material/edit_note:"),
@@ -973,6 +986,332 @@ if page == "Analisis":
 
 
 people = employees()
+
+if page == "Slip gaji":
+    st.header("Slip gaji mingguan")
+    st.caption(
+        "Slip gaji per karyawan untuk satu minggu pembukuan (Minggu–Sabtu). Gaji dibayarkan setiap hari "
+        "Minggu. Halaman ini hanya **mencatat bukti pembayaran dan kasbon**: gaji sudah menjadi "
+        "pengeluaran pada buku kas, jadi menandai sudah dibayar atau menambah kasbon **tidak mengubah "
+        "saldo** dan tidak mengurangi saldo dua kali."
+    )
+
+    report = build_report()
+    weeks = report["weeks"]
+    if not weeks:
+        st.info("Belum ada data harian. Isi lewat menu Input harian atau Impor Excel terlebih dahulu.")
+        st.stop()
+
+    labels = {week["start"]: week_label(week) for week in weeks}
+    default_week = weeks[-1]["start"]
+    chosen_start = st.selectbox(
+        "Minggu (Minggu–Sabtu)",
+        [week["start"] for week in weeks],
+        index=len(weeks) - 1,
+        format_func=lambda value: labels[value],
+        key="slip-week",
+    )
+    week = next(item for item in weeks if item["start"] == chosen_start)
+
+    all_kasbon = kasbons()
+    week_kasbon = kasbon_rows(week, all_kasbon)
+    rows = payslip_rows(week, people, week_kasbon, payslips(week_start=chosen_start))
+    total = slip_totals(rows)
+
+    st.write("")
+    _metric_card("Diterima karyawan minggu ini", rupiah(total["net"]), hero=True)
+    st.write("")
+    _metrics(
+        [
+            ("Total gaji", rupiah(total["wage"])),
+            ("Kasbon minggu ini", rupiah(total["kasbon"])),
+            ("Dibayar", f'{total["paid_count"]} dari {total["rows"]} karyawan'),
+            ("Gaji minggu", labels[chosen_start]),
+        ]
+    )
+    if total["remaining_advance"]:
+        st.warning(
+            f'Sisa kasbon {rupiah(total["remaining_advance"])} melebihi gaji minggu ini. '
+            "Sisanya dipotong pada minggu berikutnya."
+        )
+
+    if rows:
+        st.success(slip_status_text(rows))
+    else:
+        st.info(slip_status_text(rows))
+
+    st.divider()
+    st.subheader("1. Tabel slip gaji")
+    if not rows:
+        st.write("Belum ada jam kerja tercatat pada minggu ini.")
+    else:
+        table = [
+            {
+                "Karyawan": item["name"],
+                "Hari kerja": item["days"],
+                "Jam kerja": _hours(item["minutes"]),
+                "Gaji": rupiah(item["wage"]),
+                "Kasbon": rupiah(item["kasbon"]) if item["kasbon"] else "—",
+                "Diterima": rupiah(item["net"]),
+                "Status": item["status"],
+                "Dibayar pada": item["paid_at"] or "—",
+                "Catatan": item["note"] or "—",
+            }
+            for item in rows
+        ]
+        table.append(
+            {
+                "Karyawan": "TOTAL",
+                "Hari kerja": total["days"],
+                "Jam kerja": _hours(total["minutes"]),
+                "Gaji": rupiah(total["wage"]),
+                "Kasbon": rupiah(total["kasbon"]) if total["kasbon"] else "—",
+                "Diterima": rupiah(total["net"]),
+                "Status": f'{total["paid_count"]} dari {total["rows"]} dibayar',
+                "Dibayar pada": "—",
+                "Catatan": "—",
+            }
+        )
+        st.dataframe(table, hide_index=True)
+
+    st.divider()
+    st.subheader("2. Tandai gaji sudah dibayar")
+    if not rows:
+        st.write("Belum ada karyawan yang bisa ditandai pada minggu ini.")
+    else:
+        options = {item["employee_id"]: item for item in rows if item["employee_id"] is not None}
+        picked = st.selectbox(
+            "Pilih karyawan",
+            [None, *options],
+            format_func=lambda value: (
+                "Pilih karyawan" if value is None
+                else f'{options[value]["name"]} — {rupiah(options[value]["net"])} ({options[value]["status"]})'
+            ),
+            key="slip-pick",
+        )
+        if picked is not None:
+            item = options[picked]
+            note = st.text_input(
+                "Catatan pembayaran (opsional)",
+                value=item["note"],
+                placeholder="Contoh: dibayar tunai hari Minggu",
+                key="slip-note",
+            )
+            left, right = st.columns(2)
+            with left:
+                if st.button(
+                    "Tandai sudah dibayar",
+                    type="primary",
+                    icon=":material/task_alt:",
+                    width="stretch",
+                    disabled=item["paid"],
+                ):
+                    try:
+                        save_payslip(chosen_start, picked, item["net"], note)
+                        st.success(f'Gaji {item["name"]} ditandai sudah dibayar.')
+                        st.rerun()
+                    except (ValueError, sqlite3.Error) as exc:
+                        st.error(f"Tidak dapat menyimpan: {exc}")
+            with right:
+                if st.button(
+                    "Batalkan tanda dibayar",
+                    icon=":material/undo:",
+                    width="stretch",
+                    disabled=not item["paid"],
+                ):
+                    try:
+                        delete_payslip(chosen_start, picked)
+                        st.success(f'Tanda dibayar {item["name"]} dibatalkan.')
+                        st.rerun()
+                    except (ValueError, sqlite3.Error) as exc:
+                        st.error(f"Tidak dapat menghapus: {exc}")
+            st.caption(
+                f'Nominal yang dicatat: **{rupiah(item["net"])}**'
+                + (f' (gaji {rupiah(item["wage"])} − kasbon {rupiah(item["kasbon"])})' if item["kasbon"] else "")
+                + ". Menandai dibayar hanya menyimpan bukti, tidak mengubah saldo kas."
+            )
+
+    st.divider()
+    st.subheader("3. Kasbon karyawan")
+    st.caption(
+        "Kasbon adalah uang yang diambil karyawan lebih dahulu. Nominalnya dipotong dari gaji minggu "
+        "tempat tanggal kasbon berada. Kasbon tidak dicatat sebagai pengeluaran, jadi saldo kas tidak "
+        "berkurang dua kali."
+    )
+    with st.form("kasbon-new"):
+        left, middle, right = st.columns(3)
+        with left:
+            kasbon_date = st.date_input(
+                "Tanggal kasbon",
+                value=date.fromisoformat(week["start"]),
+                min_value=date(2026, 12, 6),
+                key="kasbon-date",
+            )
+        with middle:
+            kasbon_person = st.selectbox(
+                "Karyawan",
+                [row["id"] for row in people],
+                format_func=lambda value: next(
+                    (row["name"] for row in people if row["id"] == value), str(value)
+                ),
+                key="kasbon-person",
+            )
+        with right:
+            kasbon_amount = st.number_input(
+                "Nominal (Rp)", min_value=1, step=10000, value=50000, key="kasbon-amount"
+            )
+        kasbon_note = st.text_input(
+            "Keterangan (opsional)", placeholder="Contoh: buat sekolah anak", key="kasbon-note"
+        )
+        if st.form_submit_button("Tambah kasbon", type="primary", icon=":material/add:", width="stretch"):
+            try:
+                save_kasbon(kasbon_date.isoformat(), kasbon_person, int(kasbon_amount), kasbon_note)
+                st.success("Kasbon dicatat.")
+                st.rerun()
+            except (ValueError, sqlite3.Error) as exc:
+                st.error(f"Tidak dapat menyimpan: {exc}")
+
+    if week_kasbon:
+        st.markdown(f"**Kasbon pada minggu ini ({labels[chosen_start]})**")
+        st.dataframe(
+            [
+                {
+                    "Tanggal": item["label"],
+                    "Karyawan": next(
+                        (row["name"] for row in people if row["id"] == item["employee_id"]),
+                        f'#{item["employee_id"]}',
+                    ),
+                    "Nominal": rupiah(item["amount"]),
+                    "Keterangan": item["note"] or "—",
+                }
+                for item in week_kasbon
+            ],
+            hide_index=True,
+        )
+    else:
+        st.write("Tidak ada kasbon pada minggu ini.")
+
+    if all_kasbon:
+        with st.expander("Riwayat kasbon dan hapus yang salah isi"):
+            st.dataframe(
+                [
+                    {
+                        "Tanggal": human_date(row["date"]),
+                        "Karyawan": next(
+                            (person["name"] for person in people if person["id"] == row["employee_id"]),
+                            f'#{row["employee_id"]}',
+                        ),
+                        "Nominal": rupiah(row["amount"]),
+                        "Keterangan": row["note"] or "—",
+                        "Dicatat": row["recorded_at"],
+                    }
+                    for row in all_kasbon
+                ],
+                hide_index=True,
+            )
+            removal = st.selectbox(
+                "Pilih kasbon yang ingin dihapus",
+                [None, *[row["id"] for row in all_kasbon]],
+                format_func=lambda value: (
+                    "Pilih kasbon" if value is None
+                    else next(
+                        (
+                            f'{human_date(row["date"])} — '
+                            f'{next((p["name"] for p in people if p["id"] == row["employee_id"]), "?")} — '
+                            f"{rupiah(row['amount'])}"
+                            for row in all_kasbon if row["id"] == value
+                        ),
+                        str(value),
+                    )
+                ),
+                key="kasbon-delete",
+            )
+            if st.button("Hapus kasbon ini", disabled=removal is None, icon=":material/delete:"):
+                try:
+                    delete_kasbon(removal)
+                    st.success("Kasbon dihapus.")
+                    st.rerun()
+                except (ValueError, sqlite3.Error) as exc:
+                    st.error(f"Tidak dapat menghapus: {exc}")
+
+            summary = kasbon_summary(all_kasbon)
+            if summary:
+                st.markdown("**Total kasbon per karyawan (semua tanggal)**")
+                st.dataframe(
+                    [
+                        {
+                            "Karyawan": next(
+                                (person["name"] for person in people if person["id"] == item["employee_id"]),
+                                f'#{item["employee_id"]}',
+                            ),
+                            "Jumlah kasbon": item["count"],
+                            "Total": rupiah(item["amount"]),
+                            "Terakhir": human_date(item["last"]),
+                        }
+                        for item in summary
+                    ],
+                    hide_index=True,
+                )
+
+    st.divider()
+    st.subheader("4. Slip siap disalin atau dicetak")
+    if not rows:
+        st.write("Belum ada slip untuk minggu ini.")
+    else:
+        picked_slip = st.selectbox(
+            "Pilih slip",
+            [item["employee_id"] for item in rows if item["employee_id"] is not None],
+            format_func=lambda value: next(
+                (item["name"] for item in rows if item["employee_id"] == value), str(value)
+            ),
+            key="slip-print",
+        )
+        slip_row = next(item for item in rows if item["employee_id"] == picked_slip)
+        text = slip_text(week, slip_row)
+        st.code(text, language=None)
+        st.download_button(
+            f'Unduh slip {slip_row["name"]}.txt',
+            data=text.encode("utf-8"),
+            file_name=f'slip-{chosen_start}-{slip_row["name"].lower()}.txt',
+            mime="text/plain",
+        )
+
+    st.divider()
+    st.subheader("5. Ringkasan siap kirim ke WhatsApp")
+    st.caption(
+        "Teks di bawah sudah rapi untuk ditempel ke WhatsApp. Angkanya sama dengan menu Rekap; "
+        "tidak ada perhitungan baru."
+    )
+    summary_text = week_summary_from_report(
+        report, chosen_start, people, all_kasbon, payslips(week_start=chosen_start)
+    )
+    if not summary_text:
+        st.info("Belum ada data untuk minggu ini.")
+    else:
+        st.text_area("Ringkasan mingguan", value=summary_text, height=300, key="wa-text")
+        left, right = st.columns(2)
+        with left:
+            st.download_button(
+                "Unduh ringkasan (.txt)",
+                data=summary_text.encode("utf-8"),
+                file_name=f"ringkasan-{chosen_start}.txt",
+                mime="text/plain",
+                width="stretch",
+            )
+        with right:
+            with st.popover("Rincian harian", width="stretch"):
+                lines = summary_day_lines(week)
+                if lines:
+                    st.code("\n".join(lines), language=None)
+                else:
+                    st.write("Belum ada hari dengan data pada minggu ini.")
+
+    st.caption(
+        "Slip dan kasbon hanya catatan pembayaran. Perhitungan gaji, buku kas, dan saldo berjalan "
+        "tetap mengikuti aturan tahap 4."
+    )
+    st.stop()
+
 
 if page == "Impor Excel":
     st.header("Impor Excel")

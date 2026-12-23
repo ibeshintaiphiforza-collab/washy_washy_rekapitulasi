@@ -70,9 +70,31 @@ def initialize_database(path: Path = DATABASE_PATH) -> None:
                 note TEXT NOT NULL DEFAULT ''
             );
         """)
+        # Tahap C: slip gaji mingguan dan kasbon. Keduanya hanya catatan
+        # pembayaran; gaji sudah dihitung sebagai pengeluaran oleh finance,
+        # jadi tabel ini tidak pernah menambah atau mengurangi saldo kas.
+        connection.executescript("""
+            CREATE TABLE IF NOT EXISTS payslips (
+                id INTEGER PRIMARY KEY,
+                week_start TEXT NOT NULL,
+                employee_id INTEGER NOT NULL REFERENCES employees(id),
+                amount INTEGER NOT NULL CHECK(amount >= 0),
+                paid_at TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                UNIQUE(week_start, employee_id)
+            );
+            CREATE TABLE IF NOT EXISTS kasbon (
+                id INTEGER PRIMARY KEY,
+                date TEXT NOT NULL,
+                employee_id INTEGER NOT NULL REFERENCES employees(id),
+                amount INTEGER NOT NULL CHECK(amount > 0),
+                note TEXT NOT NULL DEFAULT '',
+                recorded_at TEXT NOT NULL
+            );
+        """)
         connection.execute(
             "INSERT OR REPLACE INTO app_metadata (key, value) VALUES (?, ?)",
-            ("schema_version", "4"),
+            ("schema_version", "5"),
         )
 
 
@@ -224,3 +246,90 @@ def delete_routine_cost(cost_id: int, path: Path = DATABASE_PATH) -> None:
         result = connection.execute("DELETE FROM routine_costs WHERE id=?", (int(cost_id),))
         if result.rowcount != 1:
             raise ValueError("Biaya rutin tidak ditemukan.")
+
+
+def payslips(path: Path = DATABASE_PATH, week_start: str | None = None) -> list[sqlite3.Row]:
+    """Catatan slip gaji mingguan, bila perlu hanya untuk satu minggu."""
+    query = "SELECT * FROM payslips"
+    params: tuple = ()
+    if week_start is not None:
+        query += " WHERE week_start=?"
+        params = (week_start,)
+    query += " ORDER BY week_start, employee_id"
+    with closing(connect(path)) as connection:
+        return connection.execute(query, params).fetchall()
+
+
+def save_payslip(week_start: str, employee_id: int, amount: int, note: str = "",
+                 path: Path = DATABASE_PATH, paid_at: str | None = None) -> int:
+    """Catat bahwa gaji satu karyawan untuk satu minggu sudah dibayarkan.
+
+    Catatan ini hanya bukti pembayaran. Gaji sudah menjadi pengeluaran pada
+    perhitungan tahap 4, jadi menyimpan slip tidak mengubah saldo kas sama
+    sekali; satu karyawan hanya punya satu slip per minggu.
+    """
+    week_start = (week_start or "").strip()
+    if len(week_start) != 10 or week_start[4] != "-" or week_start[7] != "-":
+        raise ValueError("Tanggal awal minggu harus dalam bentuk YYYY-MM-DD.")
+    if amount < 0:
+        raise ValueError("Nominal slip gaji tidak boleh negatif.")
+    stamp = paid_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(connect(path)) as connection, connection:
+        cursor = connection.execute(
+            "INSERT INTO payslips (week_start, employee_id, amount, paid_at, note) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(week_start, employee_id) DO UPDATE SET "
+            "amount=excluded.amount, paid_at=excluded.paid_at, note=excluded.note",
+            (week_start, int(employee_id), int(amount), stamp, note.strip()),
+        )
+        return int(cursor.lastrowid or 0)
+
+
+def delete_payslip(week_start: str, employee_id: int, path: Path = DATABASE_PATH) -> None:
+    """Batalkan tanda sudah dibayar untuk satu karyawan pada satu minggu."""
+    with closing(connect(path)) as connection, connection:
+        result = connection.execute(
+            "DELETE FROM payslips WHERE week_start=? AND employee_id=?",
+            (week_start, int(employee_id)),
+        )
+        if result.rowcount != 1:
+            raise ValueError("Slip gaji tidak ditemukan.")
+
+
+def kasbons(path: Path = DATABASE_PATH, limit: int | None = None) -> list[sqlite3.Row]:
+    """Riwayat kasbon, terbaru lebih dulu."""
+    query = "SELECT * FROM kasbon ORDER BY date DESC, id DESC"
+    if limit is not None:
+        query += f" LIMIT {int(limit)}"
+    with closing(connect(path)) as connection:
+        return connection.execute(query).fetchall()
+
+
+def save_kasbon(date_str: str, employee_id: int, amount: int, note: str = "",
+                path: Path = DATABASE_PATH, recorded_at: str | None = None) -> int:
+    """Catat kasbon karyawan.
+
+    Kasbon adalah uang yang diambil lebih dahulu. Pencatatannya hanya untuk
+    pengingat pemotongan gaji, jadi saldo kas tidak ikut berubah di sini.
+    """
+    date_str = (date_str or "").strip()
+    if len(date_str) != 10 or date_str[4] != "-" or date_str[7] != "-":
+        raise ValueError("Tanggal kasbon harus dalam bentuk YYYY-MM-DD.")
+    if amount <= 0:
+        raise ValueError("Nominal kasbon harus lebih besar dari nol.")
+    stamp = recorded_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(connect(path)) as connection, connection:
+        cursor = connection.execute(
+            "INSERT INTO kasbon (date, employee_id, amount, note, recorded_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (date_str, int(employee_id), int(amount), note.strip(), stamp),
+        )
+        return int(cursor.lastrowid)
+
+
+def delete_kasbon(kasbon_id: int, path: Path = DATABASE_PATH) -> None:
+    """Hapus satu catatan kasbon yang salah isi."""
+    with closing(connect(path)) as connection, connection:
+        result = connection.execute("DELETE FROM kasbon WHERE id=?", (int(kasbon_id),))
+        if result.rowcount != 1:
+            raise ValueError("Kasbon tidak ditemukan.")

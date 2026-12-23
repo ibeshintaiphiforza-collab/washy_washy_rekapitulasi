@@ -101,8 +101,8 @@ def build_report(path: Path = DATABASE_PATH) -> dict:
         amount = wage(minutes, shift["hourly_rate"])
         day["wage"] += amount
         day["staff"].append(
-            {"name": names.get(shift["employee_id"], "?"), "minutes": minutes,
-             "rate": shift["hourly_rate"], "wage": amount}
+            {"employee_id": shift["employee_id"], "name": names.get(shift["employee_id"], "?"),
+             "minutes": minutes, "rate": shift["hourly_rate"], "wage": amount}
         )
 
     weeks: list[dict] = []
@@ -189,7 +189,11 @@ def wage_by_employee(week: dict) -> list[dict]:
     totals: dict[str, dict] = {}
     for day in week["days"]:
         for staff in day["staff"]:
-            item = totals.setdefault(staff["name"], {"name": staff["name"], "minutes": 0, "wage": 0, "days": 0})
+            item = totals.setdefault(
+                staff["name"],
+                {"name": staff["name"], "minutes": 0, "wage": 0, "days": 0,
+                 "employee_id": staff.get("employee_id")},
+            )
             item["minutes"] += staff["minutes"]
             item["wage"] += staff["wage"]
             item["days"] += 1

@@ -141,6 +141,28 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 - Tabel baru `routine_costs (id, name, amount, start_month, end_month, active, note)`; `schema_version` menjadi `"4"`.
 - Tabel dan aturan perhitungan lama tidak diubah. `initialize_database` memakai `CREATE TABLE IF NOT EXISTS`, sehingga database lama (termasuk yang masih `schema_version` `"2"` atau `"3"`) otomatis mendapat tabel baru tanpa kehilangan data.
 
+## Fitur tambahan tahap C
+
+### 5. Slip gaji mingguan, tanda sudah dibayar, dan kasbon
+
+- Menu **Slip gaji** menampilkan satu baris per karyawan untuk minggu pembukuan yang dipilih (Minggu–Sabtu), berisi hari kerja, jam kerja, gaji, kasbon, dan jumlah yang diterima. Ada baris **TOTAL**.
+- Gaji karyawan dibayarkan **setiap hari Minggu**. Tombol **Tandai sudah dibayar** menyimpan bukti pembayaran (nominal, waktu, dan catatan) untuk satu karyawan pada satu minggu; satu karyawan hanya punya satu slip per minggu, jadi menekan tombol lagi hanya memperbarui catatannya.
+- **Kasbon** adalah uang yang diambil karyawan lebih dahulu. Kasbon pada satu minggu dipotong dari gaji minggu itu. `Diterima = gaji − kasbon`, dan **tidak pernah negatif**; bila kasbon melebihi gaji, sisanya dilaporkan sebagai `Sisa kasbon melebihi gaji` untuk dipotong minggu berikutnya.
+- **Gaji dan kasbon tidak pernah mengurangi saldo dua kali.** Gaji sudah menjadi pengeluaran pada perhitungan tahap 4, sehingga tabel `payslips` dan `kasbon` hanya menyimpan catatan. Keduanya tidak pernah masuk ke tabel `expenses`, tidak mengubah buku kas, dan tidak mengubah saldo mingguan maupun saldo berjalan. Ada test khusus yang membuktikan saldo berjalan tidak berubah setelah slip dan kasbon disimpan.
+- Setiap karyawan bisa membuka **slip siap disalin atau dicetak** dalam bentuk teks sederhana dan mengunduhnya sebagai berkas `.txt`.
+
+### 6. Ringkasan mingguan siap disalin ke WhatsApp
+
+- Bagian **Ringkasan siap kirim ke WhatsApp** pada menu Slip gaji menyusun teks polos (tanpa tanda bintang atau tabel) berisi omzet cash, omzet transfer, total omzet, gaji, belanja, saldo minggu, saldo berjalan, keadaan transfer, jumlah hari berisi data, dan daftar gaji per karyawan beserta kasbon dan status pembayarannya.
+- Teks bisa disalin langsung dari kotak teks atau diunduh sebagai berkas `.txt`. Rincian harian tersedia di tombol **Rincian harian**.
+- Angkanya diambil dari `finance.build_report` dan `finance.week_summary`, jadi sama dengan menu Rekap dan tidak ada perhitungan baru. Bila minggu yang dipilih tidak ada, teks kosong ditampilkan sebagai pesan, bukan angka karangan.
+
+### Susunan database tahap C
+
+- Tabel baru `payslips (id, week_start, employee_id, amount, paid_at, note, UNIQUE(week_start, employee_id))` dan `kasbon (id, date, employee_id, amount, note, recorded_at)`; `schema_version` menjadi `"5"`.
+- `finance.build_report` hanya ditambah kunci `employee_id` pada rincian gaji per hari dan pada rekap gaji per karyawan. Tidak ada rumus yang berubah.
+- `initialize_database` memakai `CREATE TABLE IF NOT EXISTS`, sehingga database lama (termasuk yang masih `schema_version` `"2"`, `"3"`, atau `"4"`) otomatis mendapat tabel baru tanpa kehilangan data.
+
 ## Kebutuhan tambahan
 
 - Kerjakan dan jelaskan pengujian tahap demi tahap, lalu tunggu persetujuan sebelum melanjutkan tahap berikutnya.
@@ -158,6 +180,7 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 8. Tambahkan fitur lanjutan dalam tiga tahap pada cabang `fitur-tambahan`:
    - **Tahap A** — cocokkan kas, backup otomatis ke Google Drive, dan pengingat tanggal. — dikerjakan, menunggu persetujuan.
    - **Tahap B** — biaya rutin bulanan yang dibagi per hari untuk perkiraan laba. — dikerjakan, menunggu persetujuan.
+   - **Tahap C** — slip gaji mingguan dengan tanda sudah dibayar dan kasbon, serta ringkasan mingguan siap disalin ke WhatsApp. — dikerjakan, menunggu persetujuan.
    - **Tahap C** — slip gaji mingguan, tanda sudah dibayar, kasbon, dan ringkasan mingguan siap disalin ke WhatsApp. — belum dikerjakan.
 
 **Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan; impor Excel tahap 6 sudah diuji pemilik; tampilan rekap tahap 5 dan ekspor serta backup tahap 7 dikerjakan dan menunggu persetujuan; menu Analisis (hanya membaca) dikerjakan dan menunggu persetujuan; fitur tambahan tahap A sudah disetujui pemilik; tahap B dikerjakan dan menunggu persetujuan; tahap C belum dikerjakan.**
