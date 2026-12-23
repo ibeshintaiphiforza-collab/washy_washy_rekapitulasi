@@ -44,6 +44,7 @@ from cash_match import (
     SHORT,
     SURPLUS,
     compare as compare_cash,
+    components as cash_components,
     expected_cash,
     history_rows,
     unbooked_transfer,
@@ -91,7 +92,10 @@ from finance import (
 from payslip import (
     BELUM_DIBAYAR,
     SUDAH_DIBAYAR,
+    advance_note,
     advance_summary,
+    carry_at,
+    carry_chain,
     kasbon_rows,
     kasbon_total,
     payslip_rows,
@@ -1355,6 +1359,208 @@ class StageCWeeklySummaryTests(unittest.TestCase):
         self.assertEqual(build_report(self.path)["running_balance"], before)
         with closing(sqlite3.connect(self.path)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM daily_entries").fetchone()[0], 1)
+
+
+class CocokkanKasFixTests(unittest.TestCase):
+    """Perbaikan cocokkan kas: gaji belum dibayar ditambah, kasbon dikurangi.
+
+    Gaji dibayarkan setiap hari Minggu. Gaji sudah menjadi pengeluaran pada
+    buku kas sejak jam kerjanya dicatat, jadi selama minggunya belum ditandai
+    dibayar uangnya masih ada di laci dan harus ditambahkan. Kasbon sudah
+    keluar dari laci lebih dahulu dan belum pernah masuk buku kas, jadi harus
+    dikurangkan. Sisa kasbon yang melebihi gaji terbawa ke minggu berikutnya.
+    """
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = Path(self._directory.name) / "data.sqlite3"
+        initialize_database(self.path)
+        save_employee("LULUK", 6000, True, path=self.path)
+        self.luluk = employees(self.path)[0]["id"]
+        self.people = employees(self.path)
+
+    def _week_one(self):
+        """Minggu 6–12 Desember: LULUK bekerja 8 jam sehari, gaji Rp48.000."""
+        save_day("2026-12-06", 200000, 0, [], [(self.luluk, "08:00", "16:00", 6000)], self.path)
+
+    def _week_two(self):
+        """Minggu 13–19 Desember: LULUK bekerja 8 jam sehari, gaji Rp48.000."""
+        save_day("2026-12-13", 100000, 0, [], [(self.luluk, "08:00", "16:00", 6000)], self.path)
+
+    def test_unpaid_wage_is_added_to_the_expected_cash(self):
+        self._week_one()
+        report = build_report(self.path)
+        parts = cash_components(report, self.people, [], [])
+        self.assertEqual(parts["running"], report["running_balance"])
+        self.assertEqual(parts["unpaid_wage"], 48000)
+        self.assertEqual(parts["kasbon_open"], 0)
+        self.assertEqual(parts["expected"], report["running_balance"] + 48000)
+
+    def test_paid_week_is_no_longer_added(self):
+        self._week_one()
+        save_payslip("2026-12-06", self.luluk, 48000, path=self.path)
+        report = build_report(self.path)
+        parts = cash_components(report, self.people, [], payslips(self.path))
+        self.assertEqual(parts["unpaid_wage"], 0)
+        self.assertEqual(parts["expected"], report["running_balance"])
+
+    def test_kasbon_already_given_is_subtracted(self):
+        self._week_one()
+        save_kasbon("2026-12-07", self.luluk, 20000, path=self.path)
+        report = build_report(self.path)
+        parts = cash_components(report, self.people, kasbons(self.path), [])
+        self.assertEqual(parts["kasbon_open"], 20000)
+        self.assertEqual(parts["unpaid_wage"], 48000)
+        self.assertEqual(parts["expected"], report["running_balance"] + 48000 - 20000)
+
+    def test_kasbon_can_never_be_subtracted_twice(self):
+        self._week_one()
+        save_kasbon("2026-12-07", self.luluk, 20000, path=self.path)
+        save_payslip("2026-12-06", self.luluk, 28000, path=self.path)
+        report = build_report(self.path)
+        parts = cash_components(report, self.people, kasbons(self.path), payslips(self.path))
+        # Gaji sudah diserahkan: gaji tidak ditambah lagi dan kasbon sudah
+        # terpotong di dalamnya, jadi keduanya tidak lagi memengaruhi.
+        self.assertEqual(parts["unpaid_wage"], 0)
+        self.assertEqual(parts["kasbon_open"], 0)
+        self.assertEqual(parts["expected"], report["running_balance"])
+
+    def test_expected_cash_uses_the_new_components_when_data_is_given(self):
+        self._week_one()
+        save_kasbon("2026-12-07", self.luluk, 20000, path=self.path)
+        report = build_report(self.path)
+        self.assertEqual(
+            expected_cash(report, None, self.people, kasbons(self.path), []),
+            cash_components(report, self.people, kasbons(self.path), [])["expected"],
+        )
+
+    def test_expected_cash_keeps_the_old_behaviour_without_wage_data(self):
+        self._week_one()
+        report = build_report(self.path)
+        self.assertEqual(expected_cash(report), report["running_balance"])
+
+    def test_unpaid_wage_of_several_weeks_is_summed(self):
+        self._week_one()
+        self._week_two()
+        report = build_report(self.path)
+        parts = cash_components(report, self.people, [], [])
+        self.assertEqual(parts["unpaid_wage"], 96000)
+        self.assertEqual(len(parts["weeks"]), 2)
+
+    def test_carry_chain_moves_the_leftover_into_the_next_week(self):
+        self._week_one()
+        self._week_two()
+        save_kasbon("2026-12-07", self.luluk, 100000, path=self.path)
+        report = build_report(self.path)
+        chain = carry_chain(report["weeks"], self.people, kasbons(self.path), [])
+        first = chain[0]["rows"][0]
+        second = chain[1]["rows"][0]
+        self.assertEqual(first["wage"], 48000)
+        self.assertEqual(first["carry_in"], 0)
+        self.assertEqual(first["net"], 0)
+        self.assertEqual(first["carry_out"], 52000)
+        self.assertEqual(second["carry_in"], 52000)
+        self.assertEqual(second["net"], 0)
+        self.assertEqual(second["carry_out"], 4000)
+
+    def test_carry_at_returns_the_leftover_for_one_week(self):
+        self._week_one()
+        self._week_two()
+        save_kasbon("2026-12-07", self.luluk, 100000, path=self.path)
+        report = build_report(self.path)
+        chain = carry_chain(report["weeks"], self.people, kasbons(self.path), [])
+        self.assertEqual(carry_at(chain, "2026-12-06"), {})
+        self.assertEqual(carry_at(chain, "2026-12-13"), {self.luluk: 52000})
+        self.assertEqual(carry_at(chain, "2026-11-01"), {})
+
+    def test_the_leftover_is_really_deducted_not_just_shown(self):
+        self._week_one()
+        self._week_two()
+        save_kasbon("2026-12-07", self.luluk, 60000, path=self.path)
+        report = build_report(self.path)
+        chain = carry_chain(report["weeks"], self.people, kasbons(self.path), [])
+        first, second = chain[0]["rows"][0], chain[1]["rows"][0]
+        self.assertEqual(first["net"], 0)
+        self.assertEqual(first["carry_out"], 12000)
+        self.assertEqual(second["carry_in"], 12000)
+        self.assertEqual(second["deducted"], 12000)
+        self.assertEqual(second["net"], 36000)
+
+    def test_a_paid_week_stops_the_wage_but_keeps_the_uncovered_kasbon(self):
+        self._week_one()
+        self._week_two()
+        save_kasbon("2026-12-07", self.luluk, 100000, path=self.path)
+        save_payslip("2026-12-06", self.luluk, 0, path=self.path)
+        report = build_report(self.path)
+        parts = cash_components(report, self.people, kasbons(self.path), payslips(self.path))
+        # Minggu pertama sudah diserahkan: gajinya tidak ditambah lagi dan
+        # kasbonnya tidak dikurangi lagi. Yang masih terutang hanyalah sisa
+        # kasbon Rp52.000 yang belum tertutup gaji, ditambah gaji minggu kedua.
+        self.assertEqual(parts["unpaid_wage"], 48000)
+        self.assertEqual(parts["kasbon_open"], 52000)
+        self.assertEqual(parts["expected"], report["running_balance"] + 48000 - 52000)
+
+    def test_a_paid_week_gives_the_same_figure_as_an_unpaid_one(self):
+        self._week_one()
+        save_kasbon("2026-12-07", self.luluk, 100000, path=self.path)
+        report = build_report(self.path)
+        before = cash_components(report, self.people, kasbons(self.path), [])["expected"]
+        save_payslip("2026-12-06", self.luluk, 0, path=self.path)
+        report = build_report(self.path)
+        after = cash_components(report, self.people, kasbons(self.path), payslips(self.path))["expected"]
+        # Gaji yang diserahkan hanya sebesar sisa setelah kasbon, jadi uang di
+        # laci tidak berubah: yang tadinya ditambah sebagai gaji belum dibayar
+        # berubah menjadi kasbon yang belum tertutup.
+        self.assertEqual(before, after)
+
+    def test_carry_chain_ignores_employees_without_leftover(self):
+        self._week_one()
+        self._week_two()
+        save_kasbon("2026-12-07", self.luluk, 20000, path=self.path)
+        report = build_report(self.path)
+        chain = carry_chain(report["weeks"], self.people, kasbons(self.path), [])
+        self.assertEqual(chain[0]["carry_out"], {})
+        self.assertEqual(chain[1]["rows"][0]["carry_in"], 0)
+
+    def test_carry_chain_does_not_change_the_running_balance(self):
+        self._week_one()
+        self._week_two()
+        save_kasbon("2026-12-07", self.luluk, 100000, path=self.path)
+        before = build_report(self.path)["running_balance"]
+        carry_chain(build_report(self.path)["weeks"], self.people, kasbons(self.path), [])
+        self.assertEqual(build_report(self.path)["running_balance"], before)
+
+    def test_advance_note_describes_the_origin_of_the_deduction(self):
+        self.assertEqual(advance_note(0, 0), "Tidak ada kasbon")
+        self.assertEqual(advance_note(20000, 0), "Ada kasbon minggu ini")
+        self.assertEqual(advance_note(0, 15000), "Sisa kasbon minggu lalu")
+        self.assertEqual(advance_note(20000, 15000), "Ada kasbon minggu ini dan sisa minggu lalu")
+
+    def test_components_can_be_limited_to_an_earlier_date(self):
+        self._week_one()
+        self._week_two()
+        report = build_report(self.path)
+        parts = cash_components(report, self.people, [], [], "2026-12-06")
+        self.assertEqual(parts["unpaid_wage"], 48000)
+        self.assertEqual(parts["expected"], parts["running"] + 48000)
+        self.assertEqual(len(parts["weeks"]), 1)
+
+    def test_summary_text_mentions_the_carry_over(self):
+        self._week_one()
+        self._week_two()
+        save_kasbon("2026-12-07", self.luluk, 100000, path=self.path)
+        report = build_report(self.path)
+        text = week_summary_from_report(report, "2026-12-13", self.people,
+                                        kasbons(self.path), [])
+        self.assertIn("sisa minggu lalu Rp52.000", text)
+        self.assertIn("dipotong minggu berikutnya", text)
+
+    def test_schema_version_unchanged_by_this_fix(self):
+        with closing(sqlite3.connect(self.path)) as connection:
+            row = connection.execute(
+                "SELECT value FROM app_metadata WHERE key='schema_version'").fetchone()
+            self.assertEqual(row[0], "5")
 
 
 if __name__ == "__main__":

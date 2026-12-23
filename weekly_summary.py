@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import date
 
 from finance import MONTH_NAMES, human_date, rupiah, week_summary
-from payslip import payslip_rows, totals as slip_totals
+from payslip import carry_chain, totals as slip_totals
 
 JUDUL = "WASHY WASHY LAUNDRY"
 
@@ -24,12 +24,14 @@ def _line(label: str, value: str) -> str:
     return f"{label}: {value}"
 
 
-def week_summary_text(week: dict, slips: list[dict] | None = None) -> str:
+def week_summary_text(week: dict, slips: list[dict] | None = None,
+                      carry_in: dict | None = None) -> str:
     """Ringkasan satu minggu pembukuan dalam bentuk teks siap kirim.
 
     Bagian gaji hanya menyebut gaji mingguan dan sisa setelah kasbon; angka
     gaji tetap satu kali seperti pada buku kas, jadi tidak ada pengurangan
-    berganda.
+    berganda. ``carry_in`` adalah sisa kasbon minggu sebelumnya yang ikut
+    dipotong minggu ini, supaya pembaca tahu sisa itu benar-benar terbawa.
     """
     summary = week_summary(week)
     start = date.fromisoformat(week["start"])
@@ -57,18 +59,26 @@ def week_summary_text(week: dict, slips: list[dict] | None = None) -> str:
         lines.append("")
         lines.append("Gaji per karyawan")
         for row in slips:
-            if row["kasbon"]:
+            if row["kasbon"] or row["carry_in"]:
+                detail = []
+                if row["kasbon"]:
+                    detail.append(f"kasbon {rupiah(row['kasbon'])}")
+                if row["carry_in"]:
+                    detail.append(f"sisa minggu lalu {rupiah(row['carry_in'])}")
                 lines.append(
                     f"- {row['name']}: {rupiah(row['wage'])} "
-                    f"(kasbon {rupiah(row['kasbon'])}, diterima {rupiah(row['net'])}) "
+                    f"({', '.join(detail)}, diterima {rupiah(row['net'])}) "
                     f"– {row['status']}"
                 )
             else:
                 lines.append(f"- {row['name']}: {rupiah(row['wage'])} – {row['status']}")
         total = slip_totals(slips)
         lines.append(_line("Total diterima karyawan", rupiah(total["net"])))
-        if total["remaining_advance"]:
-            lines.append(_line("Sisa kasbon melebihi gaji", rupiah(total["remaining_advance"])))
+        if total["carry_out"]:
+            lines.append(
+                _line("Sisa kasbon melebihi gaji (dipotong minggu berikutnya)",
+                      rupiah(total["carry_out"]))
+            )
 
     lines.append("")
     lines.append("Dibuat otomatis oleh aplikasi Washy Washy Laundry.")
@@ -79,14 +89,18 @@ def week_summary_from_report(report: dict, week_start: str, people, kasbons,
                              slips) -> str:
     """Ringkasan satu minggu yang dipilih dari hasil :func:`finance.build_report`.
 
-    Mengembalikan teks kosong bila minggu tersebut tidak ada, supaya pemanggil
-    dapat menampilkan pesan yang jelas tanpa mengarang angka.
+    Sisa kasbon minggu sebelumnya ikut diperhitungkan lewat
+    :func:`payslip.carry_chain`, supaya angka yang tertulis sama dengan
+    halaman Slip gaji. Mengembalikan teks kosong bila minggu tersebut tidak
+    ada, supaya pemanggil dapat menampilkan pesan yang jelas tanpa mengarang
+    angka.
     """
     week = next((item for item in report["weeks"] if item["start"] == week_start), None)
     if week is None:
         return ""
-    rows = payslip_rows(week, people, list(kasbons), slips)
-    return week_summary_text(week, rows)
+    chain = carry_chain(report["weeks"], people, list(kasbons), list(slips))
+    entry = next(item for item in chain if item["week"]["start"] == week_start)
+    return week_summary_text(week, entry["rows"])
 
 
 def daily_line(day: dict) -> str:

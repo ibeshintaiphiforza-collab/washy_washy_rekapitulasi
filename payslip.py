@@ -54,14 +54,19 @@ def kasbon_total(employee_id: int, rows: list[dict]) -> int:
     return sum(item["amount"] for item in rows if item["employee_id"] == employee_id)
 
 
-def payslip_rows(week: dict, people, kasbons: list[dict], saved) -> list[dict]:
+def payslip_rows(week: dict, people, kasbons: list[dict], saved,
+                 carry_in: dict | None = None) -> list[dict]:
     """Susun satu baris slip gaji per karyawan yang punya jam kerja pada minggu ini.
 
-    ``amount`` adalah gaji bruto dari perhitungan tahap 4, ``kasbon`` adalah
-    uang yang sudah diambil lebih dahulu, dan ``net`` adalah uang yang masih
-    diserahkan ke karyawan. ``net`` tidak pernah negatif supaya sisa kasbon
-    tidak dianggap utang tersembunyi.
+    ``wage`` adalah gaji bruto dari perhitungan tahap 4, ``kasbon`` adalah uang
+    yang sudah diambil lebih dahulu pada minggu ini, dan ``net`` adalah uang
+    yang masih diserahkan ke karyawan. ``carry_in`` adalah sisa kasbon minggu
+    sebelumnya yang belum terpotong gaji; sisa itu ikut dipotong di minggu ini
+    sehingga kasbon yang melebihi gaji benar-benar terbawa ke minggu
+    berikutnya, bukan hanya ditampilkan. ``net`` tidak pernah negatif, dan
+    kelebihannya keluar sebagai ``carry_out``.
     """
+    carried = carry_in or {}
     names = {row["id"]: row["name"] for row in people}
     paid = {row["employee_id"]: row for row in saved}
     result = []
@@ -70,8 +75,10 @@ def payslip_rows(week: dict, people, kasbons: list[dict], saved) -> list[dict]:
         if employee_id is None:
             employee_id = next((key for key, name in names.items() if name == item["name"]), None)
         advance = kasbon_total(employee_id, kasbons) if employee_id is not None else 0
+        brought = int(carried.get(employee_id, 0)) if employee_id is not None else 0
+        owed = advance + brought
         slip = paid.get(employee_id)
-        net = max(item["wage"] - advance, 0)
+        net = max(item["wage"] - owed, 0)
         result.append(
             {
                 "employee_id": employee_id,
@@ -80,16 +87,60 @@ def payslip_rows(week: dict, people, kasbons: list[dict], saved) -> list[dict]:
                 "minutes": item["minutes"],
                 "wage": item["wage"],
                 "kasbon": advance,
+                "carry_in": brought,
+                "carry_out": max(owed - item["wage"], 0),
+                "deducted": min(owed, item["wage"]),
                 "net": net,
                 "status": SUDAH_DIBAYAR if slip is not None else BELUM_DIBAYAR,
                 "paid": slip is not None,
                 "paid_at": slip["paid_at"] if slip is not None else "",
                 "amount_saved": int(slip["amount"]) if slip is not None else None,
                 "note": slip["note"] if slip is not None else "",
-                "advance_note": TANPA_KASBON if not advance else "Ada kasbon minggu ini",
+                "advance_note": advance_note(advance, brought),
             }
         )
     return result
+
+
+def advance_note(advance: int, carried: int = 0) -> str:
+    """Keterangan singkat asal potongan kasbon pada satu baris slip."""
+    if not advance and not carried:
+        return TANPA_KASBON
+    if advance and carried:
+        return "Ada kasbon minggu ini dan sisa minggu lalu"
+    if carried:
+        return "Sisa kasbon minggu lalu"
+    return "Ada kasbon minggu ini"
+
+
+def carry_chain(weeks, people, all_kasbons, all_slips) -> list[dict]:
+    """Slip gaji semua minggu berurutan, sudah memperhitungkan kasbon terbawa.
+
+    Setiap minggu dihitung memakai sisa kasbon minggu sebelumnya, lalu sisa
+    barunya diteruskan ke minggu berikutnya. Dengan begitu kasbon yang melebihi
+    gaji benar-benar terpotong pada minggu-minggu berikutnya.
+    """
+    carry: dict = {}
+    result = []
+    for week in weeks:
+        saved = [row for row in all_slips if row["week_start"] == week["start"]]
+        rows = payslip_rows(week, people, kasbon_rows(week, all_kasbons), saved, carry)
+        carry = {
+            row["employee_id"]: row["carry_out"]
+            for row in rows
+            if row["employee_id"] is not None and row["carry_out"]
+        }
+        result.append({"week": week, "rows": rows, "carry_out": dict(carry)})
+    return result
+
+
+def carry_at(chain: list[dict], week_start: str) -> dict:
+    """Sisa kasbon yang masuk ke satu minggu tertentu."""
+    for entry in chain:
+        if entry["week"]["start"] == week_start:
+            return {row["employee_id"]: row["carry_in"] for row in entry["rows"]
+                    if row["employee_id"] is not None and row["carry_in"]}
+    return {}
 
 
 def totals(rows: list[dict]) -> dict:
@@ -102,10 +153,12 @@ def totals(rows: list[dict]) -> dict:
         "minutes": sum(row["minutes"] for row in rows),
         "wage": wage,
         "kasbon": advance,
+        "carry_in": sum(row["carry_in"] for row in rows),
+        "carry_out": sum(row["carry_out"] for row in rows),
         "net": sum(row["net"] for row in rows),
         "paid_count": sum(1 for row in rows if row["paid"]),
         "rows": len(rows),
-        "remaining_advance": sum(max(row["kasbon"] - row["wage"], 0) for row in rows),
+        "remaining_advance": sum(row["carry_out"] for row in rows),
     }
 
 

@@ -67,6 +67,18 @@ Perilaku impor:
 - Setiap pemeriksaan disimpan sebagai riwayat. Angka pembanding disimpan bersama hasil pemeriksaan, jadi riwayat lama tidak berubah ketika data baru masuk. Riwayat dapat dihapus satu per satu.
 - Menu ini hanya membaca hasil perhitungan; aturan tahap 4 tidak diubah.
 
+### Rincian uang fisik di menu Cocokkan kas
+
+- Angka **Menurut aplikasi** disusun dari empat bagian yang ditampilkan terpisah, supaya mudah ditelusuri:
+
+  `saldo berjalan + transfer belum dibukukan + gaji yang belum dibayar − kasbon yang sudah diberikan tetapi belum diperhitungkan`
+
+- **Gaji yang belum dibayar** ditambahkan karena gaji sudah tercatat sebagai pengeluaran padahal uangnya masih ada di laci. Gaji karyawan dibayarkan **setiap hari Minggu**.
+- **Kasbon** dikurangkan karena uangnya sudah keluar dari laci lebih dahulu dan belum pernah masuk buku kas.
+- Setelah minggunya ditandai sudah dibayar di menu **Slip gaji**, gaji dan kasbon minggu itu tidak lagi dihitung. Tersedia tombol **Tandai satu minggu ini sudah dibayar** untuk menandai minggu-minggu lama sekaligus, dan tanda itu tidak pernah otomatis.
+- **Sisa kasbon yang melebihi gaji otomatis terbawa** ke minggu berikutnya sampai tertutup, jadi bukan hanya ditampilkan.
+- Ada bagian **Keadaan gaji tiap minggu** untuk melihat gaji yang belum dibayar dan kasbon pada tiap minggu.
+
 ### Menu Pengingat
 
 - Menampilkan tanggal sejak 6 Desember 2026 yang belum punya catatan harian.
@@ -104,8 +116,9 @@ Perilaku impor:
 
 - Untuk membuat slip gaji mingguan per karyawan. Pilih minggu pembukuan (Minggu–Sabtu), lalu lihat satu baris per karyawan berisi hari kerja, jam kerja, gaji, kasbon, jumlah yang diterima, dan status pembayarannya, ditutup baris `TOTAL`.
 - Tombol **Tandai sudah dibayar** menyimpan bukti pembayaran beserta catatan dan waktunya. Tombol **Batalkan tanda dibayar** menghapus bukti itu. Satu karyawan hanya punya satu slip per minggu.
+- Ada juga tombol **Tandai satu minggu ini sudah dibayar** yang menandai seluruh karyawan pada minggu itu sekaligus — berguna untuk minggu-minggu lama yang gajinya sudah diserahkan sebelum aplikasi ini dipakai — beserta tombol pembatalannya. Tanda ini **tidak pernah otomatis**.
 - Gaji karyawan dibayarkan **setiap hari Minggu**.
-- Bagian **Kasbon karyawan** mencatat uang yang diambil karyawan lebih dahulu. Kasbon dipotong dari gaji minggu tempat tanggalnya berada, jadi `Diterima = gaji − kasbon`. Bila kasbon lebih besar daripada gaji, sisanya dilaporkan sebagai `Sisa kasbon melebihi gaji` untuk dipotong minggu berikutnya dan jumlah yang diterima tidak pernah negatif.
+- Bagian **Kasbon karyawan** mencatat uang yang diambil karyawan lebih dahulu. Kasbon dipotong dari gaji minggu tempat tanggalnya berada, jadi `Diterima = gaji − kasbon`. Bila kasbon lebih besar daripada gaji, sisanya **benar-benar terbawa** ke minggu berikutnya dan ikut dipotong di sana sampai tertutup, bukan hanya ditampilkan; jumlah yang diterima tidak pernah negatif. Kolom **Sisa minggu lalu** menunjukkan bagian yang terbawa dari minggu sebelumnya.
 - Bagian **Slip siap disalin atau dicetak** menampilkan slip satu karyawan sebagai teks sederhana yang bisa disalin atau diunduh sebagai berkas `.txt`.
 - Bagian **Ringkasan siap kirim ke WhatsApp** menyusun teks polos berisi omzet cash, omzet transfer, total omzet, gaji, belanja, saldo minggu, saldo berjalan, keadaan transfer, jumlah hari berisi data, dan daftar gaji per karyawan beserta kasbon dan status pembayarannya. Teks bisa disalin langsung atau diunduh sebagai berkas `.txt`, dan rincian harian tersedia lewat tombol **Rincian harian**.
 - **Gaji dan kasbon tidak mengurangi saldo dua kali.** Gaji sudah menjadi pengeluaran pada perhitungan tahap 4, sehingga slip dan kasbon hanya catatan: keduanya tidak pernah masuk ke tabel belanja, tidak mengubah buku kas, dan tidak mengubah saldo mingguan maupun saldo berjalan. Test khusus membuktikan saldo berjalan tidak berubah setelah keduanya disimpan.
@@ -115,4 +128,4 @@ Perilaku impor:
 
 - Tabel baru `payslips` (satu slip per karyawan per minggu) dan `kasbon`; `schema_version` menjadi `"5"`. Tabel lama dan aturan perhitungan tidak diubah, dan database lama otomatis mendapat tabel baru tanpa kehilangan data.
 
-Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, aturan impor Excel, perhitungan menu Analisis, fitur tambahan tahap A (pencocokan kas, backup otomatis, dan pengingat tanggal), fitur tambahan tahap B (biaya rutin bulanan dan perkiraan laba di menu Analisis), serta fitur tambahan tahap C (slip gaji, tanda sudah dibayar, kasbon, dan ringkasan WhatsApp). File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.
+Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, aturan impor Excel, perhitungan menu Analisis, fitur tambahan tahap A (pencocokan kas, backup otomatis, dan pengingat tanggal), fitur tambahan tahap B (biaya rutin bulanan dan perkiraan laba di menu Analisis), serta fitur tambahan tahap C (slip gaji, tanda sudah dibayar, kasbon, dan ringkasan WhatsApp), dan perbaikan Cocokkan kas (gaji belum dibayar ditambahkan, kasbon dikurangkan, serta sisa kasbon yang melebihi gaji terbawa ke minggu berikutnya). File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.

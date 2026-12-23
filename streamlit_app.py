@@ -52,11 +52,14 @@ from auto_backup import (
     run_auto_backup,
     save_settings as save_backup_settings,
 )
-from cash_match import compare as compare_cash, expected_cash, history_rows, status_text, unbooked_transfer
+from cash_match import compare as compare_cash, components as cash_components
+from cash_match import expected_cash, history_rows, status_text, unbooked_transfer
 from day_reminder import closed_dates, missing_dates, reminder_text
 from database import delete_kasbon, delete_payslip, kasbons, payslips, save_kasbon, save_payslip
 from payslip import (
     advance_summary as kasbon_summary,
+    carry_at,
+    carry_chain,
     kasbon_rows,
     payslip_rows,
     slip_text,
@@ -444,25 +447,96 @@ if page == "Cocokkan kas":
         st.info("Belum ada data harian. Isi data lewat menu Input harian atau Impor Excel terlebih dahulu.")
         st.stop()
 
+    people = employees()
+    all_kasbon = kasbons()
+    all_slips = payslips()
+    chain = carry_chain(report["weeks"], people, all_kasbon, all_slips)
+
     last_date = report["weeks"][-1]["days"][-1]["date"]
-    running = report["running_balance"]
-    unbooked = unbooked_transfer(report)
-    expected = expected_cash(report)
+    parts = cash_components(report, people, all_kasbon, all_slips)
+    expected = parts["expected"]
 
     _metric_card("Menurut aplikasi", rupiah(expected), hero=True)
     st.write("")
     _metrics(
         [
-            ("Saldo berjalan", rupiah(running)),
-            ("Transfer belum dibukukan", rupiah(unbooked) if unbooked else "—"),
+            ("Saldo berjalan", rupiah(parts["running"])),
+            ("Transfer belum dibukukan", rupiah(parts["unbooked_transfer"]) if parts["unbooked_transfer"] else "—"),
             ("Tanggal data terakhir", human_date(last_date)),
         ],
         columns=3,
     )
-    if unbooked:
+
+    st.subheader("Rincian uang fisik yang seharusnya ada")
+    st.caption(
+        "Gaji dibayarkan setiap hari Minggu. Karena itu gaji minggu yang belum ditandai dibayar masih "
+        "berada di laci, sedangkan kasbon sudah keluar dari laci lebih dahulu."
+    )
+    st.dataframe(
+        [
+            {
+                "Bagian": "Saldo berjalan menurut buku kas",
+                "Nominal": rupiah(parts["running"]),
+                "Cara": "ditambah",
+            },
+            {
+                "Bagian": "Transfer sudah masuk rekening, belum dibukukan",
+                "Nominal": rupiah(parts["unbooked_transfer"]),
+                "Cara": "ditambah",
+            },
+            {
+                "Bagian": "Gaji minggu yang belum ditandai dibayar",
+                "Nominal": rupiah(parts["unpaid_wage"]),
+                "Cara": "ditambah",
+            },
+            {
+                "Bagian": "Kasbon sudah diberikan, belum diperhitungkan",
+                "Nominal": rupiah(parts["kasbon_open"]),
+                "Cara": "dikurangi",
+            },
+            {
+                "Bagian": "Uang fisik yang seharusnya ada",
+                "Nominal": rupiah(expected),
+                "Cara": "hasil",
+            },
+        ],
+        hide_index=True,
+    )
+    if parts["unbooked_transfer"]:
         st.caption(
-            f"Transfer **{rupiah(unbooked)}** sudah masuk rekening tetapi belum dibukukan karena "
-            "minggunya belum mencapai hari Sabtu, jadi ikut diperhitungkan di sini."
+            f"Transfer **{rupiah(parts['unbooked_transfer'])}** sudah masuk rekening tetapi belum "
+            "dibukukan karena minggunya belum mencapai hari Sabtu, jadi ikut diperhitungkan di sini."
+        )
+    if parts["unpaid_wage"]:
+        st.info(
+            f"Ada **{rupiah(parts['unpaid_wage'])}** gaji yang belum ditandai dibayar. Uang itu masih "
+            "dianggap ada di laci. Tandai minggunya sudah dibayar di menu **Slip gaji** setelah gaji "
+            "benar-benar diserahkan."
+        )
+    if parts["kasbon_open"]:
+        st.warning(
+            f"Ada **{rupiah(parts['kasbon_open'])}** kasbon yang sudah diberikan tetapi belum "
+            "diperhitungkan dalam pembayaran gaji, jadi uangnya dianggap sudah keluar dari laci. "
+            "Kasbon yang melebihi gaji terbawa ke minggu berikutnya."
+        )
+
+    with st.expander("Keadaan gaji tiap minggu"):
+        week_names = {week["start"]: week_label(week) for week in report["weeks"]}
+        st.dataframe(
+            [
+                {
+                    "Minggu": week_names.get(entry["start"], entry["start"]),
+                    "Gaji belum dibayar": rupiah(entry["unpaid_wage"]),
+                    "Kasbon minggu itu": rupiah(entry["kasbon"]),
+                    "Keadaan": "Sudah dibayar semua" if entry["paid"] else "Belum lunas",
+                }
+                for entry in parts["weeks"]
+            ],
+            hide_index=True,
+        )
+        st.caption(
+            "Minggu yang sudah ditandai dibayar tidak menambah maupun mengurangi angka di atas, "
+            "karena gaji dan kasbonnya sudah benar-benar keluar dari laci."
         )
 
     st.divider()
@@ -484,7 +558,10 @@ if page == "Cocokkan kas":
 
     if saved:
         try:
-            snapshot = compare_cash(drawer, bank, expected_cash(report, check_date.isoformat()))
+            day_expected = cash_components(
+                report, people, all_kasbon, all_slips, check_date.isoformat()
+            )["expected"]
+            snapshot = compare_cash(drawer, bank, day_expected)
             save_cash_count(
                 check_date.isoformat(), drawer, bank, snapshot["expected"], note
             )
@@ -1015,7 +1092,10 @@ if page == "Slip gaji":
 
     all_kasbon = kasbons()
     week_kasbon = kasbon_rows(week, all_kasbon)
-    rows = payslip_rows(week, people, week_kasbon, payslips(week_start=chosen_start))
+    all_slips = payslips()
+    chain = carry_chain(weeks, people, all_kasbon, all_slips)
+    carried = carry_at(chain, chosen_start)
+    rows = next(entry["rows"] for entry in chain if entry["week"]["start"] == chosen_start)
     total = slip_totals(rows)
 
     st.write("")
@@ -1029,10 +1109,15 @@ if page == "Slip gaji":
             ("Gaji minggu", labels[chosen_start]),
         ]
     )
-    if total["remaining_advance"]:
+    if total["carry_in"]:
+        st.info(
+            f"Ada **{rupiah(total['carry_in'])}** sisa kasbon minggu sebelumnya yang ikut dipotong "
+            "pada minggu ini, jadi kasbon yang melebihi gaji benar-benar terbawa ke minggu berikutnya."
+        )
+    if total["carry_out"]:
         st.warning(
-            f'Sisa kasbon {rupiah(total["remaining_advance"])} melebihi gaji minggu ini. '
-            "Sisanya dipotong pada minggu berikutnya."
+            f'Sisa kasbon {rupiah(total["carry_out"])} masih melebihi gaji minggu ini. '
+            "Sisanya otomatis dipotong pada minggu berikutnya."
         )
 
     if rows:
@@ -1051,7 +1136,8 @@ if page == "Slip gaji":
                 "Hari kerja": item["days"],
                 "Jam kerja": _hours(item["minutes"]),
                 "Gaji": rupiah(item["wage"]),
-                "Kasbon": rupiah(item["kasbon"]) if item["kasbon"] else "—",
+                "Kasbon minggu ini": rupiah(item["kasbon"]) if item["kasbon"] else "—",
+                "Sisa minggu lalu": rupiah(item["carry_in"]) if item["carry_in"] else "—",
                 "Diterima": rupiah(item["net"]),
                 "Status": item["status"],
                 "Dibayar pada": item["paid_at"] or "—",
@@ -1065,7 +1151,8 @@ if page == "Slip gaji":
                 "Hari kerja": total["days"],
                 "Jam kerja": _hours(total["minutes"]),
                 "Gaji": rupiah(total["wage"]),
-                "Kasbon": rupiah(total["kasbon"]) if total["kasbon"] else "—",
+                "Kasbon minggu ini": rupiah(total["kasbon"]) if total["kasbon"] else "—",
+                "Sisa minggu lalu": rupiah(total["carry_in"]) if total["carry_in"] else "—",
                 "Diterima": rupiah(total["net"]),
                 "Status": f'{total["paid_count"]} dari {total["rows"]} dibayar',
                 "Dibayar pada": "—",
@@ -1073,12 +1160,57 @@ if page == "Slip gaji":
             }
         )
         st.dataframe(table, hide_index=True)
+        if total["carry_out"]:
+            st.caption(
+                f'Sisa kasbon yang belum terpotong: **{rupiah(total["carry_out"])}**. Sisa ini otomatis '
+                "ikut dipotong pada minggu berikutnya."
+            )
 
     st.divider()
     st.subheader("2. Tandai gaji sudah dibayar")
     if not rows:
         st.write("Belum ada karyawan yang bisa ditandai pada minggu ini.")
     else:
+        outstanding = [item for item in rows if not item["paid"]]
+        if outstanding:
+            st.caption(
+                "Menandai satu minggu berguna untuk minggu-minggu lama yang gajinya sudah diserahkan "
+                "sebelum aplikasi ini dipakai. Tanda ini **tidak pernah otomatis**: hanya tersimpan "
+                "setelah Anda menekan tombolnya. Setelah ditandai, gaji dan kasbon minggu itu tidak "
+                "lagi dihitung di menu Cocokkan kas."
+            )
+            if st.button(
+                f'Tandai satu minggu ini sudah dibayar ({len(outstanding)} karyawan, '
+                f'{rupiah(sum(item["net"] for item in outstanding))})',
+                type="primary",
+                icon=":material/done_all:",
+                width="stretch",
+                key="slip-week-paid",
+            ):
+                try:
+                    for item in outstanding:
+                        save_payslip(chosen_start, item["employee_id"], item["net"])
+                    st.success(f'Gaji minggu {labels[chosen_start]} ditandai sudah dibayar.')
+                    st.rerun()
+                except (ValueError, sqlite3.Error) as exc:
+                    st.error(f"Tidak dapat menyimpan: {exc}")
+        else:
+            st.caption("Semua karyawan pada minggu ini sudah ditandai dibayar.")
+            if st.button(
+                f"Batalkan tanda dibayar seluruh minggu ini ({len(rows)} karyawan)",
+                icon=":material/undo:",
+                width="stretch",
+                key="slip-week-unpaid",
+            ):
+                try:
+                    for item in rows:
+                        delete_payslip(chosen_start, item["employee_id"])
+                    st.success(f'Tanda dibayar minggu {labels[chosen_start]} dibatalkan.')
+                    st.rerun()
+                except (ValueError, sqlite3.Error) as exc:
+                    st.error(f"Tidak dapat menghapus: {exc}")
+
+        st.divider()
         options = {item["employee_id"]: item for item in rows if item["employee_id"] is not None}
         picked = st.selectbox(
             "Pilih karyawan",
@@ -1283,7 +1415,7 @@ if page == "Slip gaji":
         "tidak ada perhitungan baru."
     )
     summary_text = week_summary_from_report(
-        report, chosen_start, people, all_kasbon, payslips(week_start=chosen_start)
+        report, chosen_start, people, all_kasbon, all_slips
     )
     if not summary_text:
         st.info("Belum ada data untuk minggu ini.")

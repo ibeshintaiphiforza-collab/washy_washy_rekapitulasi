@@ -96,10 +96,20 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 ### 1. Cocokkan kas
 
 - Pemilik memasukkan uang di laci dan uang laundry di rekening, lalu aplikasi membandingkannya dengan angka menurut aplikasi.
-- Angka pembanding adalah **saldo berjalan + transfer yang belum dibukukan**, karena transfer itu sudah masuk rekening tetapi belum dihitung sebagai saldo kas sampai hari Sabtu.
+- Angka pembanding disusun dari empat bagian, dan **setiap bagian ditampilkan terpisah** di halaman Cocokkan kas:
+
+  `uang fisik = saldo berjalan + transfer belum dibukukan + gaji yang belum dibayar − kasbon yang sudah diberikan tetapi belum diperhitungkan`
+
+  1. **Saldo berjalan** menurut buku kas.
+  2. **Transfer belum dibukukan**, karena transfer sudah masuk rekening tetapi belum dihitung sebagai saldo kas sampai hari Sabtu.
+  3. **Gaji minggu yang belum ditandai dibayar**, karena gaji sudah menjadi pengeluaran sejak jam kerjanya dicatat padahal uangnya masih ada di laci. Gaji dibayarkan setiap hari Minggu.
+  4. **Kasbon yang sudah diberikan tetapi belum diperhitungkan dalam pembayaran gaji**, karena uangnya sudah keluar dari laci lebih dahulu dan belum pernah masuk buku kas.
+- Setelah satu minggu ditandai sudah dibayar di menu **Slip gaji**, gaji dan kasbon minggu itu tidak lagi ditambahkan atau dikurangkan.
+- **Sisa kasbon yang melebihi gaji benar-benar terbawa**, bukan hanya ditampilkan: sisa itu dipotong pada minggu-minggu berikutnya sampai tertutup. Perhitungan berantainya ada di `payslip.carry_chain`.
+- Ada tombol **Tandai satu minggu ini sudah dibayar** untuk menandai seluruh karyawan pada minggu-minggu lama sekaligus, beserta tombol pembatalannya. Tanda ini **tidak pernah otomatis**; hanya tersimpan setelah tombol ditekan.
 - Selisih ditampilkan sebagai `Cocok`, `Lebih`, atau `Kurang`, beserta kolom catatan.
 - Setiap pemeriksaan disimpan di tabel `cash_counts` bersama angka pembanding saat itu, sehingga riwayat lama tidak berubah ketika data baru masuk. Riwayat bisa dihapus satu per satu.
-- Hanya membaca hasil `finance.build_report`; aturan perhitungan tahap 4 tidak diubah.
+- Hanya membaca hasil `finance.build_report`; aturan perhitungan tahap 4 tidak diubah. Saldo berjalan, laba, dan buku kas tetap sama.
 
 ### 2. Backup otomatis
 
@@ -147,7 +157,7 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 
 - Menu **Slip gaji** menampilkan satu baris per karyawan untuk minggu pembukuan yang dipilih (Minggu–Sabtu), berisi hari kerja, jam kerja, gaji, kasbon, dan jumlah yang diterima. Ada baris **TOTAL**.
 - Gaji karyawan dibayarkan **setiap hari Minggu**. Tombol **Tandai sudah dibayar** menyimpan bukti pembayaran (nominal, waktu, dan catatan) untuk satu karyawan pada satu minggu; satu karyawan hanya punya satu slip per minggu, jadi menekan tombol lagi hanya memperbarui catatannya.
-- **Kasbon** adalah uang yang diambil karyawan lebih dahulu. Kasbon pada satu minggu dipotong dari gaji minggu itu. `Diterima = gaji − kasbon`, dan **tidak pernah negatif**; bila kasbon melebihi gaji, sisanya dilaporkan sebagai `Sisa kasbon melebihi gaji` untuk dipotong minggu berikutnya.
+- **Kasbon** adalah uang yang diambil karyawan lebih dahulu. Kasbon pada satu minggu dipotong dari gaji minggu itu. `Diterima = gaji − kasbon`, dan **tidak pernah negatif**; bila kasbon melebihi gaji, sisanya **benar-benar terbawa** ke minggu berikutnya dan ikut dipotong di sana sampai tertutup, bukan hanya ditampilkan. Perhitungan berantai ini ada di `payslip.carry_chain` dan `payslip.carry_at`.
 - **Gaji dan kasbon tidak pernah mengurangi saldo dua kali.** Gaji sudah menjadi pengeluaran pada perhitungan tahap 4, sehingga tabel `payslips` dan `kasbon` hanya menyimpan catatan. Keduanya tidak pernah masuk ke tabel `expenses`, tidak mengubah buku kas, dan tidak mengubah saldo mingguan maupun saldo berjalan. Ada test khusus yang membuktikan saldo berjalan tidak berubah setelah slip dan kasbon disimpan.
 - Setiap karyawan bisa membuka **slip siap disalin atau dicetak** dalam bentuk teks sederhana dan mengunduhnya sebagai berkas `.txt`.
 
@@ -181,6 +191,6 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
    - **Tahap A** — cocokkan kas, backup otomatis ke Google Drive, dan pengingat tanggal. — dikerjakan, menunggu persetujuan.
    - **Tahap B** — biaya rutin bulanan yang dibagi per hari untuk perkiraan laba. — dikerjakan, menunggu persetujuan.
    - **Tahap C** — slip gaji mingguan dengan tanda sudah dibayar dan kasbon, serta ringkasan mingguan siap disalin ke WhatsApp. — dikerjakan, menunggu persetujuan.
-   - **Tahap C** — slip gaji mingguan, tanda sudah dibayar, kasbon, dan ringkasan mingguan siap disalin ke WhatsApp. — belum dikerjakan.
+   - **Perbaikan Cocokkan kas** — gaji belum dibayar ditambahkan, kasbon dikurangkan, dan sisa kasbon yang melebihi gaji benar-benar terbawa ke minggu berikutnya. — dikerjakan, menunggu persetujuan.
 
-**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan; impor Excel tahap 6 sudah diuji pemilik; tampilan rekap tahap 5 dan ekspor serta backup tahap 7 dikerjakan dan menunggu persetujuan; menu Analisis (hanya membaca) dikerjakan dan menunggu persetujuan; fitur tambahan tahap A sudah disetujui pemilik; tahap B dikerjakan dan menunggu persetujuan; tahap C belum dikerjakan.**
+**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan; impor Excel tahap 6 sudah diuji pemilik; tampilan rekap tahap 5 dan ekspor serta backup tahap 7 dikerjakan dan menunggu persetujuan; menu Analisis (hanya membaca) dikerjakan dan menunggu persetujuan; fitur tambahan tahap A sudah disetujui pemilik; tahap B dan tahap C dikerjakan dan menunggu persetujuan; perbaikan Cocokkan kas dikerjakan dan menunggu persetujuan.**
