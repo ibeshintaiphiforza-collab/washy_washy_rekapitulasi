@@ -26,6 +26,14 @@ from pathlib import Path
 DATABASE_PATH = Path(__file__).resolve().parent / "data" / "laundry.sqlite3"
 SCHEMA_VERSION = "5"
 
+# Batas tunggu sambungan database online. Cukup untuk server yang jauh, tetapi
+# tidak membuat pemilik aplikasi menunggu lama saat servernya mati.
+POOL_TIMEOUT = 10
+
+# Batas tunggu percobaan sambung langsung untuk mencari sebab kegagalan.
+# Sengaja lebih pendek: kolam sambungan sudah menunggu lebih dahulu.
+PROBE_TIMEOUT = 4
+
 
 # ---------------------------------------------------------------------------
 # Memilih backend
@@ -288,20 +296,128 @@ def _get_pool(url: str):
                     open=True,
                     kwargs={"autocommit": False},
                     check=ConnectionPool.check_connection,
+                    timeout=POOL_TIMEOUT,
                 )
     return _pool
 
 
 def close_pool() -> None:
     """Tutup kolam sambungan; dipakai saat pengujian."""
-    global _pool
+    global _pool, _reachable_checked
     with _pool_lock:
+        _reachable_checked = False
         if _pool is not None:
             try:
                 _pool.close()
             except Exception:
                 pass
             _pool = None
+
+
+def _unreachable_base() -> type:
+    """Kelas dasar untuk kegagalan sambungan database online.
+
+    Aplikasi menangani kesalahan database di banyak tempat dengan
+    `except DB_ERROR` (SQLite) dan `except OSError` (izin berkas). Agar
+    pesan yang jelas ini tertangkap di semua tempat tersebut, kelasnya
+    mewarisi keduanya sekaligus saat psycopg tersedia.
+    """
+    try:
+        import psycopg
+    except Exception:  # pragma: no cover - psycopg hanya ada saat online
+        return OSError
+    return type("PostgresUnreachableBase", (OSError, psycopg.Error), {})
+
+
+class PostgresUnreachable(_unreachable_base()):
+    """Database online tidak dapat dihubungi.
+
+    Kolam sambungan hanya melaporkan "tidak dapat mengambil sambungan" tanpa
+    menyebut sebabnya, jadi kelas ini membawa keterangan yang bisa dibaca
+    pemilik aplikasi.
+    """
+
+
+def _check_reachable(url: str) -> None:
+    """Pastikan database online bisa dihubungi sebelum memakai kolam.
+
+    Diperiksa sekali saja per proses. Tanpa ini, kolam sambungan menunggu
+    batas waktunya sendiri lalu hanya melaporkan "tidak dapat mengambil
+    sambungan"; dengan ini kegagalan terdeteksi lebih cepat dan sebabnya
+    ikut disebutkan.
+    """
+    global _reachable_checked
+    if _reachable_checked:
+        return
+    reason = _connection_failure_reason(url)
+    if reason:
+        raise PostgresUnreachable(_unreachable_message(url, reason))
+    _reachable_checked = True
+
+
+def _connection_failure_reason(url: str) -> str:
+    """Cari tahu sebab sebenarnya dengan satu percobaan sambung langsung.
+
+    Kolam sambungan mencoba ulang terus-menerus di belakang layar, sehingga
+    kata sandi yang salah dan server yang tidak menjawab sama-sama berakhir
+    sebagai "tidak dapat mengambil sambungan". Percobaan langsung di sini
+    mengembalikan pesan asli dari server.
+    """
+    try:
+        import psycopg
+    except Exception:  # pragma: no cover - psycopg hanya ada saat online
+        return ""
+    try:
+        with psycopg.connect(url, connect_timeout=PROBE_TIMEOUT):
+            return ""
+    except Exception as exc:
+        return _hide_password(" ".join(str(exc).split()), url)
+
+
+def _hide_password(text: str, url: str) -> str:
+    """Buang kata sandi dari pesan agar tidak ikut tampil di layar."""
+    import re
+
+    match = re.match(r"^[a-zA-Z+]+://[^:/@]+:([^@]*)@", url)
+    if match and match.group(1):
+        text = text.replace(match.group(1), "***")
+    return text
+
+
+def _unreachable_message(url: str, reason: str | None = None,
+                         seconds: int = PROBE_TIMEOUT) -> str:
+    """Susun pesan yang menyebut sebab dan langkah pemeriksaannya."""
+    if reason is None:
+        reason = _connection_failure_reason(url)
+    lower = reason.lower()
+    if "password" in lower or "authentication" in lower or "role" in lower:
+        hint = (
+            "Kata sandi database kemungkinan salah atau sudah diganti. "
+            "Perbarui `database_url` pada Secrets aplikasi di Streamlit Cloud."
+        )
+    elif "resolve" in lower or "getaddrinfo" in lower or "name or service" in lower:
+        hint = (
+            "Nama server tidak ditemukan. Periksa kembali penulisan alamat "
+            "database pada Secrets aplikasi."
+        )
+    elif "refused" in lower:
+        hint = (
+            "Server menolak sambungan. Proyek Supabase mungkin sedang "
+            "dihentikan sementara (Paused) atau portnya salah."
+        )
+    elif "timeout" in lower or not reason:
+        hint = (
+            "Server tidak menjawab. Proyek Supabase pada paket gratis "
+            "berhenti sendiri setelah beberapa hari tidak dipakai; buka "
+            "dasbor Supabase dan tekan Restore bila statusnya Paused."
+        )
+    else:
+        hint = "Periksa kembali alamat dan kata sandi database pada Secrets aplikasi."
+    detail = f" Keterangan dari server: {reason}" if reason else ""
+    return (
+        f"Database online tidak dapat dihubungi (menunggu {seconds} detik). "
+        f"{hint}{detail}"
+    )
 
 
 def db_errors() -> tuple:
@@ -348,13 +464,19 @@ def _insert_id(connection, sql: str, params: tuple) -> int:
 
 _pg_ready = False
 
+# Sudah diperiksa bisa dihubungi pada proses ini? Diperiksa sekali saja supaya
+# setiap halaman tidak menunggu batas waktu sambungan lagi.
+_reachable_checked = False
+
 
 def _initialize_postgres() -> None:
     """Buat tabel di Postgres dan kunci dari pembacaan publik."""
     global _pg_ready
     if _pg_ready:
         return
-    with closing(connect()) as connection, connection:
+    url = database_url() or ""
+    connection = connect()
+    with closing(connection) as connection, connection:
         connection.executescript(POSTGRES_SCHEMA)
         roles = {row["rolname"] for row in connection.execute("SELECT rolname FROM pg_roles")}
         for table in POSTGRES_TABLES:
@@ -479,8 +601,15 @@ def connect(path: Path = DATABASE_PATH):
     tahu aplikasi sedang berjalan di mana.
     """
     if is_postgres():
-        pool = _get_pool(database_url())
-        return PgConnection(pool, pool.getconn())
+        url = database_url() or ""
+        _check_reachable(url)
+        try:
+            pool = _get_pool(url)
+            return PgConnection(pool, pool.getconn())
+        except Exception as exc:
+            if isinstance(exc, PostgresUnreachable):
+                raise
+            raise PostgresUnreachable(_unreachable_message(url)) from None
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")

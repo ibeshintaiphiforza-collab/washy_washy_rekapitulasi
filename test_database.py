@@ -66,6 +66,13 @@ from database import (
     save_routine_cost,
 )
 from database import PgCursor, PgRow, SCHEMA_VERSION, _translate, connect
+from database import (
+    POOL_TIMEOUT,
+    PostgresUnreachable,
+    _unreachable_message,
+    close_pool,
+    db_errors,
+)
 from day_reminder import closed_dates, missing_dates, reminder_text
 from database import (
     delete_kasbon,
@@ -2009,3 +2016,81 @@ class PostgresBackendTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnreachableDatabaseTests(unittest.TestCase):
+    """Pesan kesalahan saat database online tidak dapat dihubungi.
+
+    Sebelumnya kolam sambungan hanya melaporkan "tidak dapat mengambil
+    sambungan" tanpa sebab, sehingga pemilik aplikasi tidak tahu apa yang
+    harus diperiksa. Uji ini memastikan pesannya menyebut sebab dan langkah
+    pemeriksaannya, tanpa perlu Postgres sungguhan.
+    """
+
+    def test_pool_timeout_is_a_short_wait(self):
+        self.assertLessEqual(POOL_TIMEOUT, 20)
+
+    def test_unreachable_error_is_caught_as_a_database_error(self):
+        self.assertTrue(issubclass(PostgresUnreachable, OSError))
+        try:
+            import psycopg
+        except ImportError:
+            # Tanpa psycopg, aplikasi memang memakai SQLite; cukup OSError.
+            self.assertEqual(db_errors(), (sqlite3.Error,))
+            return
+        self.assertTrue(issubclass(PostgresUnreachable, psycopg.Error))
+        self.assertTrue(issubclass(PostgresUnreachable, db_errors()))
+
+    def test_message_mentions_supabase_pause_when_server_does_not_answer(self):
+        import database
+
+        saved = database._connection_failure_reason
+        database._connection_failure_reason = lambda url: "connection timeout expired"
+        self.addCleanup(setattr, database, "_connection_failure_reason", saved)
+        message = _unreachable_message("postgresql://x@y/z")
+        self.assertIn("Paused", message)
+        self.assertIn("Restore", message)
+        self.assertIn("connection timeout expired", message)
+        self.assertIn("4", message)
+
+    def test_message_mentions_wrong_password(self):
+        import database
+
+        saved = database._connection_failure_reason
+        database._connection_failure_reason = lambda url: (
+            'password authentication failed for user "postgres"'
+        )
+        self.addCleanup(setattr, database, "_connection_failure_reason", saved)
+        message = _unreachable_message("postgresql://x@y/z")
+        self.assertIn("Kata sandi", message)
+        self.assertIn("Secrets", message)
+
+    def test_message_mentions_unknown_host(self):
+        import database
+
+        saved = database._connection_failure_reason
+        database._connection_failure_reason = lambda url: (
+            "failed to resolve host 'db.xyz.supabase.co': getaddrinfo failed"
+        )
+        self.addCleanup(setattr, database, "_connection_failure_reason", saved)
+        message = _unreachable_message("postgresql://x@y/z")
+        self.assertIn("Nama server tidak ditemukan", message)
+
+    def test_message_still_useful_without_any_detail(self):
+        import database
+
+        saved = database._connection_failure_reason
+        database._connection_failure_reason = lambda url: ""
+        self.addCleanup(setattr, database, "_connection_failure_reason", saved)
+        message = _unreachable_message("postgresql://x@y/z")
+        self.assertIn("tidak dapat dihubungi", message)
+
+    def test_failure_message_never_leaks_the_password(self):
+        import database
+
+        message = _unreachable_message("postgresql://postgres:rahasia123@y/z")
+        self.assertNotIn("rahasia123", message)
+
+    def test_close_pool_is_safe_when_no_pool_exists(self):
+        close_pool()
+        close_pool()

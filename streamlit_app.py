@@ -211,8 +211,15 @@ require_login()
 
 try:
     initialize_database()
-except (OSError, DB_ERROR):
-    st.error("Database tidak dapat disiapkan. Periksa izin folder aplikasi atau alamat database online.")
+except (OSError, DB_ERROR) as exc:
+    detail = " ".join(str(exc).split())
+    if detail:
+        st.error(f"Database tidak dapat disiapkan. {detail}")
+    else:
+        st.error(
+            "Database tidak dapat disiapkan. Periksa izin folder aplikasi "
+            "atau alamat database online."
+        )
     st.stop()
 
 st.title("Washy Washy Laundry")

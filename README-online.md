@@ -168,6 +168,9 @@ Mode Postgres **sudah diuji** terhadap database Postgres sungguhan (PostgreSQL 1
 | Saldo berjalan 22 Desember 2026 | **Rp1.536.100** di kedua versi |
 | Isi menu Analisis (omzet, laba, persentase, omzet per jam) versi lokal vs online | **Sama semua** |
 | Tabel tidak bisa dibaca publik: 10 dari 10 tabel terkunci, hak akses publik dicabut | Lulus |
+| Database online tidak dapat dihubungi: pesan menyebut sebabnya (server tidak menjawab / nama server tidak ditemukan / sambungan ditolak), tanpa membocorkan kata sandi | Lulus |
+| Pemeriksaan ketersediaan berhenti dalam ±4 detik, bukan 30 detik, dan tidak diulang setiap halaman | Lulus |
+| Jalur normal tetap cepat: 20 pembacaan berturut-turut ke Postgres hidup selesai dalam 0,14 detik | Lulus |
 
 **Satu kesalahan sungguhan ditemukan dan sudah diperbaiki.** Setelah impor, tabel yang tidak menerima satu baris pun dari berkas lokal akan memberi nomor **2** untuk baris baru pertamanya, bukan 1. Penyebabnya perintah penyelarasan nomor urut menyetel nilai terakhir ke 1, sehingga nomor berikutnya menjadi 2. Perbaikannya ada di `migrasi_online.py`, dan sekarang tabel kosong mulai dari 1 sedangkan tabel yang sudah berisi melanjutkan dari nomor tertinggi + 1.
 
@@ -185,7 +188,7 @@ set WASHY_TEST_DATABASE_URL=postgresql://.../postgres
 python -m unittest test_database.PostgresBackendTests -v
 ```
 
-Tanpa `WASHY_TEST_DATABASE_URL`, 6 pengujian itu dilewati dan 166 pengujian lain tetap berjalan.
+Tanpa `WASHY_TEST_DATABASE_URL`, 6 pengujian itu dilewati dan 174 pengujian lain tetap berjalan.
 
 ---
 
@@ -194,12 +197,30 @@ Tanpa `WASHY_TEST_DATABASE_URL`, 6 pengujian itu dilewati dan 166 pengujian lain
 | Gejala | Sebab dan jalan keluar |
 |---|---|
 | Aplikasi menampilkan "Aplikasi belum tersambung ke database" | `database_url` belum diisi atau salah. Periksa kembali Secrets di Streamlit Community Cloud. |
-| "password authentication failed" | Kata sandi database di `database_url` salah. Salin ulang alamat dari Supabase, ganti `[YOUR-PASSWORD]`. |
+| "Database online tidak dapat dihubungi" lalu berhenti | Aplikasi tidak bisa mencapai Supabase. Pesannya sudah menyebut sebabnya: server tidak menjawab, nama server tidak ditemukan, atau server menolak sambungan. Ikuti petunjuk pada pesan itu. |
+| Aplikasi tiba-tiba tidak bisa dibuka setelah lama tidak dipakai | Penyebab paling sering: database Supabase Free tertidur karena lama tidak dipakai. Buka dasbor Supabase, lihat status proyek; bila tertulis **Paused**, tekan **Restore**/**Resume project**, tunggu satu sampai dua menit, lalu muat ulang aplikasi. |
+| "password authentication failed" | Kata sandi database di `database_url` salah atau sudah diganti. Salin ulang alamat dari Supabase, ganti `[YOUR-PASSWORD]`. |
 | "permission denied for table ..." | Skrip `schema_postgres.sql` belum dijalankan, atau dijalankan dengan akun yang bukan pemilik tabel. Jalankan ulang skrip itu di SQL Editor. |
-| Aplikasi tiba-tiba tidak bisa dibuka setelah lama tidak dipakai | Database Supabase Free sedang tertidur. Buka dasbor Supabase dan tekan **Restore**/**Resume project**. |
 | Angka di versi online berbeda dengan versi lokal | Jangan menyimpan data baru. Jalankan menu **Impor data lokal** sekali lagi dan bandingkan tabel pemeriksaannya. |
 | Lupa kata sandi aplikasi | Ganti nilai `app_password` di Secrets. Aplikasi akan langsung meminta kata sandi baru. |
 | Tidak bisa menekan tombol Deploy karena repository tidak terlihat | Beri izin **private repositories** untuk Streamlit di halaman <https://github.com/settings/installations>. |
+
+### Kalau muncul "PoolTimeout" pada catatan Streamlit Cloud
+
+Catatan ini muncul saat aplikasi tidak bisa mengambil sambungan database.
+Sejak versi ini, aplikasi memeriksa lebih dahulu apakah database online bisa
+dihubungi, jadi kegagalannya terdeteksi sekitar empat detik dan pesannya
+menyebut sebabnya. Yang perlu diperiksa, berurutan:
+
+1. Buka dasbor Supabase. Bila proyeknya berstatus **Paused**, tekan
+   **Restore** lalu tunggu satu sampai dua menit.
+2. Buka Streamlit Cloud → aplikasi → **Settings → Secrets**. Pastikan
+   `database_url` memakai kata sandi yang benar, tanpa tanda `[` `]` atau
+   tanda kutip yang tersisa.
+3. Bila kata sandi diragukan, ganti di Supabase → **Project Settings →
+   Database → Reset database password**, lalu perbarui Secrets.
+4. Bila masih gagal, buka **Manage app → logs** di Streamlit Cloud; di sana
+   tertulis keterangan asli dari server.
 
 ---
 
