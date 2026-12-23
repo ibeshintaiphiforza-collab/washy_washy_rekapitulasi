@@ -28,7 +28,37 @@ from analysis import (
     summarise,
     weekday_averages,
 )
-from database import initialize_database, load_day, save_day, save_employee, employees
+from auto_backup import (
+    DEFAULT_FOLDER as BACKUP_FOLDER_DEFAULT,
+    backup_now,
+    folder_ready,
+    load_settings as load_backup_settings,
+    prune,
+    run_auto_backup,
+    save_settings as save_backup_settings,
+)
+from cash_match import (
+    MATCH,
+    SHORT,
+    SURPLUS,
+    compare as compare_cash,
+    expected_cash,
+    history_rows,
+    unbooked_transfer,
+)
+from database import (
+    cash_counts,
+    day_notes,
+    delete_cash_count,
+    employees,
+    initialize_database,
+    load_day,
+    save_cash_count,
+    save_day,
+    save_day_note,
+    save_employee,
+)
+from day_reminder import closed_dates, missing_dates, reminder_text
 from excel_import import DEFAULT_HOURLY_RATE, apply_import, build_preview, read_workbook
 from expense_categories import join_category, split_category
 from finance import (
@@ -223,7 +253,7 @@ class DatabaseTests(unittest.TestCase):
             initialize_database(path)
             with closing(sqlite3.connect(path)) as connection:
                 values = dict(connection.execute("SELECT key, value FROM app_metadata"))
-            self.assertEqual(values, {"schema_version": "2", "test": "tersimpan"})
+            self.assertEqual(values, {"schema_version": "3", "test": "tersimpan"})
 
     def test_daily_entry_retains_rate_and_replaces_expenses(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -419,7 +449,7 @@ class ExportTests(unittest.TestCase):
         with closing(sqlite3.connect(target)) as connection:
             self.assertEqual(
                 connection.execute("SELECT value FROM app_metadata WHERE key='schema_version'").fetchone()[0],
-                "2",
+                "3",
             )
 
 
@@ -609,6 +639,234 @@ class AnalysisTests(unittest.TestCase):
         lines = narrative(summarise([]), None, [], None, None, [])
         self.assertEqual(len(lines), 1)
         self.assertIn("Belum ada data", lines[0])
+
+
+class StageACashMatchTests(unittest.TestCase):
+    """Tahap A fitur 1: pencocokan kas dengan uang fisik."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = Path(self._directory.name) / "data.sqlite3"
+        initialize_database(self.path)
+        save_employee("Ani", 6000, True, path=self.path)
+        people = {row["name"]: row["id"] for row in employees(self.path)}
+        # Sabtu sudah ada, jadi transfer minggu ini sudah dibukukan.
+        save_day("2026-12-06", 211500, 119000, [("Belanja", 18000)],
+                 [(people["Ani"], "07:00", "16:30", 6000)], self.path)
+        save_day("2026-12-12", 100000, 970000, [], [], self.path)
+
+    def test_expected_cash_adds_the_unbooked_transfer(self):
+        report = build_report(self.path)
+        self.assertEqual(unbooked_transfer(report), 0)
+        self.assertEqual(expected_cash(report), report["running_balance"])
+        # Tanpa hari Sabtu, transfer minggu berjalan belum masuk saldo kas.
+        save_day("2026-12-13", 50000, 300000, [], [], self.path)
+        report = build_report(self.path)
+        self.assertEqual(unbooked_transfer(report), 300000)
+        self.assertEqual(expected_cash(report), report["running_balance"] + 300000)
+
+    def test_expected_cash_can_be_limited_to_an_earlier_date(self):
+        report = build_report(self.path)
+        self.assertEqual(expected_cash(report, "2026-12-06"), report["weeks"][0]["days"][0]["running"])
+
+    def test_earlier_date_only_counts_transfer_received_by_then(self):
+        save_day("2026-12-13", 50000, 300000, [], [], self.path)
+        save_day("2026-12-14", 20000, 200000, [], [], self.path)
+        report = build_report(self.path)
+        day_13 = report["weeks"][-1]["days"][0]["running"]
+        self.assertEqual(expected_cash(report, "2026-12-13"), day_13 + 300000)
+        self.assertEqual(expected_cash(report), report["running_balance"] + 500000)
+
+    def test_compare_reports_match_surplus_and_shortage(self):
+        self.assertEqual(compare_cash(100000, 50000, 150000)["status"], MATCH)
+        self.assertEqual(compare_cash(100000, 60000, 150000)["status"], SURPLUS)
+        self.assertEqual(compare_cash(100000, 40000, 150000)["status"], SHORT)
+        self.assertEqual(compare_cash(100000, 40000, 150000)["difference"], -10000)
+
+    def test_saved_history_keeps_its_own_comparison_figure(self):
+        report = build_report(self.path)
+        expected = expected_cash(report)
+        save_cash_count("2026-12-12", 100000, 50000, expected, "cek pertama", self.path)
+        save_cash_count("2026-12-12", 90000, 50000, expected, "cek kedua", self.path)
+        rows = cash_counts(self.path)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["note"], "cek kedua")
+        shown = history_rows(rows)
+        self.assertEqual(shown[0]["Selisih"], rupiah(140000 - expected))
+        self.assertEqual(shown[0]["Keadaan"], "Kurang")
+        self.assertEqual(shown[0]["Uang di laci"], "Rp90.000")
+
+    def test_history_is_not_rewritten_when_new_data_arrives(self):
+        report = build_report(self.path)
+        expected = expected_cash(report)
+        save_cash_count("2026-12-12", 100000, 50000, expected, "", self.path)
+        save_day("2026-12-13", 50000, 0, [], [], self.path)
+        rows = cash_counts(self.path)
+        self.assertEqual(history_rows(rows)[0]["Menurut aplikasi"], rupiah(expected))
+
+    def test_negative_amounts_are_rejected(self):
+        with self.assertRaises(ValueError):
+            save_cash_count("2026-12-12", -1, 0, 0, "", self.path)
+
+    def test_deleting_a_history_row_removes_only_that_row(self):
+        save_cash_count("2026-12-12", 100000, 50000, 150000, "salah isi", self.path)
+        save_cash_count("2026-12-12", 90000, 50000, 140000, "benar", self.path)
+        rows = cash_counts(self.path)
+        delete_cash_count(rows[0]["id"], self.path)
+        left = cash_counts(self.path)
+        self.assertEqual([row["note"] for row in left], ["salah isi"])
+        with self.assertRaises(ValueError):
+            delete_cash_count(9999, self.path)
+
+
+class StageAAutoBackupTests(unittest.TestCase):
+    """Tahap A fitur 2: backup otomatis tanpa membatalkan penyimpanan."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.folder = Path(self._directory.name)
+        self.path = self.folder / "laundry.sqlite3"
+        self.drive = self.folder / "Washy Washy Backup"
+        initialize_database(self.path)
+
+    def test_default_settings_point_to_the_chosen_google_drive_folder(self):
+        settings = load_backup_settings(self.path)
+        self.assertTrue(settings["enabled"])
+        self.assertEqual(settings["folder"], BACKUP_FOLDER_DEFAULT)
+        self.assertEqual(settings["keep"], 30)
+
+    def test_settings_round_trip(self):
+        save_backup_settings(False, self.drive, 5, self.path)
+        settings = load_backup_settings(self.path)
+        self.assertFalse(settings["enabled"])
+        self.assertEqual(settings["folder"], self.drive)
+        self.assertEqual(settings["keep"], 5)
+        with self.assertRaises(ValueError):
+            save_backup_settings(True, self.drive, 0, self.path)
+
+    def test_backup_copies_the_database_and_creates_the_folder(self):
+        target = backup_now(self.path, self.drive)
+        self.assertTrue(target.exists())
+        self.assertEqual(target.parent, self.drive)
+        with closing(sqlite3.connect(target)) as connection:
+            self.assertEqual(dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"], "3")
+
+    def test_backup_keeps_only_the_newest_files(self):
+        self.drive.mkdir(parents=True, exist_ok=True)
+        for index in range(5):
+            (self.drive / f"laundry-2026120{index}-000000.sqlite3").write_bytes(b"x")
+        removed = prune(self.drive, 3)
+        self.assertEqual(len(removed), 2)
+        self.assertEqual(len(list(self.drive.glob("laundry-*.sqlite3"))), 3)
+
+    def test_missing_folder_is_reported_without_raising(self):
+        missing = self.folder / "belum-ada" / "backup"
+        save_backup_settings(True, missing, 30, self.path)
+        ok, message = run_auto_backup(self.path)
+        self.assertFalse(ok)
+        self.assertIn("Data tetap tersimpan", message)
+        self.assertFalse(missing.exists())
+
+    def test_disabled_backup_does_nothing(self):
+        save_backup_settings(False, self.drive, 30, self.path)
+        ok, message = run_auto_backup(self.path)
+        self.assertFalse(ok)
+        self.assertIn("dimatikan", message)
+        self.assertFalse(self.drive.exists())
+
+    def test_successful_backup_lands_in_the_chosen_folder(self):
+        save_backup_settings(True, self.drive, 30, self.path)
+        ok, message = run_auto_backup(self.path)
+        self.assertTrue(ok)
+        self.assertIn("laundry-", message)
+        self.assertEqual(len(list(self.drive.glob("laundry-*.sqlite3"))), 1)
+
+    def test_folder_ready_creates_the_folder_and_detects_a_broken_path(self):
+        ready, _ = folder_ready(self.folder / "belum-ada" / "backup")
+        self.assertFalse(ready)
+        ready, reason = folder_ready(self.drive)
+        self.assertTrue(ready, reason)
+        self.assertTrue(self.drive.is_dir())
+
+
+class StageAReminderTests(unittest.TestCase):
+    """Tahap A fitur 3: pengingat tanggal dan penanda toko libur."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = Path(self._directory.name) / "data.sqlite3"
+        initialize_database(self.path)
+        save_day("2026-12-06", 10000, 0, [], [], self.path)
+
+    def test_only_unfilled_dates_are_remembered(self):
+        rows = missing_dates(date(2026, 12, 9), self.path)
+        self.assertEqual([row["date"] for row in rows], ["2026-12-07", "2026-12-08", "2026-12-09"])
+        self.assertEqual(rows[0]["day"], "Senin")
+        self.assertIn("7 Desember 2026", rows[0]["label"])
+
+    def test_a_closed_day_is_no_longer_a_reminder(self):
+        save_day_note("2026-12-07", True, "toko tutup", self.path)
+        rows = missing_dates(date(2026, 12, 9), self.path)
+        self.assertEqual([row["date"] for row in rows], ["2026-12-08", "2026-12-09"])
+        self.assertEqual(closed_dates(self.path)[0]["date"], "2026-12-07")
+        self.assertEqual(closed_dates(self.path)[0]["note"], "toko tutup")
+
+    def test_reopening_a_day_brings_the_reminder_back(self):
+        save_day_note("2026-12-07", True, "", self.path)
+        save_day_note("2026-12-07", False, "", self.path)
+        self.assertEqual([row["date"] for row in missing_dates(date(2026, 12, 7), self.path)], ["2026-12-07"])
+        self.assertEqual(closed_dates(self.path), [])
+
+    def test_dates_before_the_first_day_are_ignored(self):
+        self.assertEqual(missing_dates(date(2026, 12, 5), self.path), [])
+
+    def test_reminder_text_summarises_the_count(self):
+        self.assertEqual(reminder_text([]), "Semua tanggal sudah terisi.")
+        rows = missing_dates(date(2026, 12, 9), self.path)
+        self.assertIn("3 tanggal", reminder_text(rows))
+        self.assertIn("1 tanggal", reminder_text(rows[:1]))
+
+
+class StageASchemaTests(unittest.TestCase):
+    """Tahap A: tabel baru tidak mengubah tabel lama."""
+
+    def test_new_tables_are_added_without_touching_old_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "data.sqlite3"
+            initialize_database(path)
+            save_employee("Ani", 6000, True, path=path)
+            save_day("2026-12-06", 10000, 0, [("Sabun", 3000)], [], path)
+            initialize_database(path)
+            with closing(sqlite3.connect(path)) as connection:
+                tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                version = dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"]
+                entries = connection.execute("SELECT COUNT(*) FROM daily_entries").fetchone()[0]
+                expenses = connection.execute("SELECT COUNT(*) FROM expenses").fetchone()[0]
+            self.assertTrue({"cash_counts", "day_notes"} <= tables)
+            self.assertEqual(version, "3")
+            self.assertEqual((entries, expenses), (1, 1))
+
+    def test_old_database_without_the_new_tables_still_upgrades(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "data.sqlite3"
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.executescript(
+                    "CREATE TABLE app_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+                    "CREATE TABLE daily_entries (date TEXT PRIMARY KEY, cash INTEGER NOT NULL, transfer INTEGER NOT NULL);"
+                    "INSERT INTO app_metadata VALUES ('schema_version', '2');"
+                    "INSERT INTO daily_entries VALUES ('2026-12-06', 1000, 0);"
+                )
+            initialize_database(path)
+            with closing(sqlite3.connect(path)) as connection:
+                tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                version = dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"]
+                cash = connection.execute("SELECT cash FROM daily_entries").fetchone()[0]
+            self.assertTrue({"cash_counts", "day_notes"} <= tables)
+            self.assertEqual(version, "3")
+            self.assertEqual(cash, 1000)
 
 
 if __name__ == "__main__":

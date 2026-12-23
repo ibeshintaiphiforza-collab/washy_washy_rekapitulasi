@@ -91,6 +91,35 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 - **Ringkasan singkat** dalam kalimat sederhana di bagian atas halaman.
 - Halaman Analisis hanya membaca data: tidak menyimpan, tidak mengubah aturan perhitungan, dan tidak mengubah susunan database.
 
+## Fitur tambahan tahap A
+
+### 1. Cocokkan kas
+
+- Pemilik memasukkan uang di laci dan uang laundry di rekening, lalu aplikasi membandingkannya dengan angka menurut aplikasi.
+- Angka pembanding adalah **saldo berjalan + transfer yang belum dibukukan**, karena transfer itu sudah masuk rekening tetapi belum dihitung sebagai saldo kas sampai hari Sabtu.
+- Selisih ditampilkan sebagai `Cocok`, `Lebih`, atau `Kurang`, beserta kolom catatan.
+- Setiap pemeriksaan disimpan di tabel `cash_counts` bersama angka pembanding saat itu, sehingga riwayat lama tidak berubah ketika data baru masuk. Riwayat bisa dihapus satu per satu.
+- Hanya membaca hasil `finance.build_report`; aturan perhitungan tahap 4 tidak diubah.
+
+### 2. Backup otomatis
+
+- Setiap kali data harian disimpan, aplikasi menyalin database ke folder Google Drive pilihan pemilik (bawaan `G:\My Drive\Washy Washy Backup`) dan menyimpan **30 backup terakhir**.
+- Bila folder belum ada atau tidak dapat ditulisi, data **tetap tersimpan** dan aplikasi hanya menampilkan peringatan; kegagalan backup tidak pernah membatalkan penyimpanan.
+- Pengaturan (aktif/mati, folder, jumlah yang disimpan) disimpan di `app_metadata` dan dapat diubah dari halaman `Pengingat`.
+- Tombol `Buat backup sekarang` menjalankan backup manual kapan saja.
+
+### 3. Pengingat tanggal
+
+- Aplikasi menampilkan tanggal sejak 6 Desember 2026 yang belum punya catatan harian, dan menandai tanggal yang dipilih sebagai **toko libur**.
+- Tanggal yang ditandai libur tidak lagi dianggap tertinggal dan bisa dibuka kembali.
+- Catatan disimpan di tabel `day_notes`.
+- Peringatan singkat muncul di halaman Rekap dengan tombol menuju halaman `Pengingat`.
+
+### Susunan database tahap A
+
+- Tabel baru `cash_counts` dan `day_notes`; `schema_version` menjadi `"3"`.
+- Tabel dan aturan perhitungan lama tidak diubah. `initialize_database` memakai `CREATE TABLE IF NOT EXISTS`, sehingga database lama otomatis mendapat tabel baru tanpa kehilangan data.
+
 ## Kebutuhan tambahan
 
 - Kerjakan dan jelaskan pengujian tahap demi tahap, lalu tunggu persetujuan sebelum melanjutkan tahap berikutnya.
@@ -105,5 +134,9 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 5. Buat dashboard dan tampilan rekap yang mudah dipahami, sesuai keputusan yang disepakati. — dikerjakan, menunggu persetujuan.
 6. Tambahkan impor historis dengan pratinjau dan pencegahan duplikasi; uji perhitungan dan lengkapi petunjuk. — dikerjakan dan sudah diuji pemilik; saldo berjalan per 22 Desember 2026 menunjukkan Rp1.536.100.
 7. Tambahkan ekspor Excel dan backup database manual beserta petunjuk pemulihan. — dikerjakan, menunggu persetujuan.
+8. Tambahkan fitur lanjutan dalam tiga tahap pada cabang `fitur-tambahan`:
+   - **Tahap A** — cocokkan kas, backup otomatis ke Google Drive, dan pengingat tanggal. — dikerjakan, menunggu persetujuan.
+   - **Tahap B** — biaya rutin bulanan yang dibagi per hari untuk perkiraan laba. — belum dikerjakan.
+   - **Tahap C** — slip gaji mingguan, tanda sudah dibayar, kasbon, dan ringkasan mingguan siap disalin ke WhatsApp. — belum dikerjakan.
 
-**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan; impor Excel tahap 6 sudah diuji pemilik; tampilan rekap tahap 5 dan ekspor serta backup tahap 7 dikerjakan dan menunggu persetujuan; menu Analisis (hanya membaca) dikerjakan dan menunggu persetujuan.**
+**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan; impor Excel tahap 6 sudah diuji pemilik; tampilan rekap tahap 5 dan ekspor serta backup tahap 7 dikerjakan dan menunggu persetujuan; menu Analisis (hanya membaca) dikerjakan dan menunggu persetujuan; fitur tambahan tahap A dikerjakan dan menunggu persetujuan; tahap B dan C belum dikerjakan.**

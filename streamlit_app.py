@@ -27,6 +27,7 @@ from analysis import (
     weekday_averages,
 )
 from database import DATABASE_PATH, employees, initialize_database, load_day, save_day, save_employee
+from database import cash_counts, delete_cash_count, save_cash_count, save_day_note
 from excel_import import WARNING, apply_import, build_preview, read_workbook
 from expense_categories import CHOICES as BELANJA_CHOICES, CUSTOM as BELANJA_CUSTOM
 from expense_categories import join_category, split_category
@@ -42,6 +43,15 @@ from finance import (
     week_summary,
 )
 from report_export import backup_database, build_workbook, transfer_note
+from auto_backup import (
+    DEFAULT_FOLDER as BACKUP_FOLDER_DEFAULT,
+    folder_ready,
+    load_settings as load_backup_settings,
+    run_auto_backup,
+    save_settings as save_backup_settings,
+)
+from cash_match import compare as compare_cash, expected_cash, history_rows, status_text, unbooked_transfer
+from day_reminder import closed_dates, missing_dates, reminder_text
 
 st.set_page_config(
     page_title="Washy Washy Laundry",
@@ -52,10 +62,12 @@ st.set_page_config(
 MENU = [
     ("Rekap", ":material/insights:"),
     ("Analisis", ":material/query_stats:"),
+    ("Cocokkan kas", ":material/account_balance_wallet:"),
     ("Input harian", ":material/edit_note:"),
     ("Karyawan", ":material/group:"),
     ("Impor Excel", ":material/upload_file:"),
     ("Ekspor & backup", ":material/download:"),
+    ("Pengingat", ":material/notifications_active:"),
 ]
 
 APP_CSS = """
@@ -299,6 +311,19 @@ if page == "Rekap":
         "Gaji otomatis, buku kas, transfer mingguan pada Sabtu, saldo mingguan, dan saldo berjalan. "
         "Pilih satu minggu untuk melihat rinciannya."
     )
+    reminder = missing_dates()
+    if reminder:
+        cols = st.columns([5, 1])
+        with cols[0]:
+            st.warning("⏰ " + reminder_text(reminder) + " Buka menu Pengingat untuk menandai toko libur.")
+        with cols[1]:
+            st.button(
+                "Pengingat",
+                icon=":material/notifications_active:",
+                on_click=_go,
+                args=("Pengingat",),
+                width="stretch",
+            )
     report = build_report()
     weeks = report["weeks"]
     if not weeks:
@@ -379,6 +404,119 @@ if page == "Rekap":
                     st.markdown(f"**{human_date(day['date'])}** — gaji {rupiah(day['wage'])} (tidak ada jam kerja)")
 
     st.caption("Butuh berkas Excel? Gunakan menu Ekspor & backup.")
+    st.stop()
+
+
+if page == "Cocokkan kas":
+    st.header("Cocokkan kas")
+    st.caption(
+        "Isi uang yang benar-benar ada di laci dan di rekening laundry, lalu bandingkan dengan "
+        "catatan aplikasi. Menu ini hanya memeriksa; tidak ada perhitungan yang diubah."
+    )
+
+    report = build_report()
+    if not report["weeks"]:
+        st.info("Belum ada data harian. Isi data lewat menu Input harian atau Impor Excel terlebih dahulu.")
+        st.stop()
+
+    last_date = report["weeks"][-1]["days"][-1]["date"]
+    running = report["running_balance"]
+    unbooked = unbooked_transfer(report)
+    expected = expected_cash(report)
+
+    _metric_card("Menurut aplikasi", rupiah(expected), hero=True)
+    st.write("")
+    _metrics(
+        [
+            ("Saldo berjalan", rupiah(running)),
+            ("Transfer belum dibukukan", rupiah(unbooked) if unbooked else "—"),
+            ("Tanggal data terakhir", human_date(last_date)),
+        ],
+        columns=3,
+    )
+    if unbooked:
+        st.caption(
+            f"Transfer **{rupiah(unbooked)}** sudah masuk rekening tetapi belum dibukukan karena "
+            "minggunya belum mencapai hari Sabtu, jadi ikut diperhitungkan di sini."
+        )
+
+    st.divider()
+    st.subheader("1. Isi uang yang ada")
+    with st.form("cash-count"):
+        check_date = st.date_input(
+            "Tanggal pemeriksaan",
+            value=date.fromisoformat(last_date),
+            min_value=date(2026, 12, 6),
+            key="cash-date",
+        )
+        left, right = st.columns(2)
+        with left:
+            drawer = st.number_input("Uang di laci (Rp)", min_value=0, step=1000, value=0, key="cash-drawer")
+        with right:
+            bank = st.number_input("Uang di rekening laundry (Rp)", min_value=0, step=1000, value=0, key="cash-bank")
+        note = st.text_input("Catatan (opsional)", placeholder="Contoh: uang dipakai belanja sabun", key="cash-note")
+        saved = st.form_submit_button("Hitung dan simpan", type="primary", icon=":material/save:", width="stretch")
+
+    if saved:
+        try:
+            snapshot = compare_cash(drawer, bank, expected_cash(report, check_date.isoformat()))
+            save_cash_count(
+                check_date.isoformat(), drawer, bank, snapshot["expected"], note
+            )
+            st.session_state["cash-result"] = snapshot
+            st.session_state["cash-result-date"] = check_date.isoformat()
+            st.success("Pemeriksaan kas tersimpan di riwayat.")
+        except (ValueError, sqlite3.Error) as exc:
+            st.error(f"Tidak dapat menyimpan: {exc}")
+
+    if "cash-result" in st.session_state:
+        result = st.session_state["cash-result"]
+        st.write("")
+        st.subheader("2. Hasil pencocokan")
+        _metric_card("Selisih", rupiah(result["difference"]), hero=True)
+        st.write("")
+        _metrics(
+            [
+                ("Uang di laci", rupiah(result["drawer"])),
+                ("Uang di rekening", rupiah(result["bank"])),
+                ("Jumlah uang", rupiah(result["total"])),
+                ("Menurut aplikasi", rupiah(result["expected"])),
+            ]
+        )
+        if result["status"] == "cocok":
+            st.success(status_text(result))
+        elif result["status"] == "lebih":
+            st.warning(status_text(result) + " Periksa apakah ada pemasukan yang belum dicatat.")
+        else:
+            st.error(status_text(result) + " Periksa apakah ada pengeluaran yang belum dicatat.")
+        st.caption(
+            "Selisih positif berarti uang fisik lebih banyak dari catatan; selisih negatif berarti "
+            "uang fisik lebih sedikit."
+        )
+
+    st.divider()
+    st.subheader("3. Riwayat pemeriksaan")
+    rows = cash_counts()
+    if not rows:
+        st.write("Belum ada riwayat pemeriksaan kas.")
+    else:
+        st.dataframe(history_rows(rows), hide_index=True)
+        with st.expander("Hapus satu baris riwayat yang salah isi"):
+            options = {
+                row["id"]: f'#{row["id"]} — {human_date(row["date"])} — dicatat {row["recorded_at"]}'
+                for row in rows
+            }
+            chosen = st.selectbox(
+                "Pilih riwayat", [None, *options], format_func=lambda value: options.get(value, "Pilih riwayat")
+            )
+            if st.button("Hapus riwayat ini", disabled=chosen is None):
+                try:
+                    delete_cash_count(chosen)
+                    st.success("Riwayat dihapus.")
+                    st.rerun()
+                except (ValueError, sqlite3.Error) as exc:
+                    st.error(f"Tidak dapat menghapus: {exc}")
+    st.caption("Riwayat lama tidak pernah dihapus otomatis; setiap pemeriksaan disimpan sebagai baris baru.")
     st.stop()
 
 
@@ -639,6 +777,7 @@ if page == "Analisis":
     )
     st.stop()
 
+
 people = employees()
 
 if page == "Impor Excel":
@@ -766,6 +905,110 @@ if page == "Impor Excel":
                 st.session_state.pop("parsed", None)
 
     st.caption("Ulangi impor dengan berkas yang sama aman: tanggal yang sudah ada dilewati sehingga data tidak berganda.")
+    st.stop()
+
+if page == "Pengingat":
+    st.header("Pengingat dan backup otomatis")
+    st.caption(
+        "Periksa tanggal yang belum diisi, tandai hari toko libur, dan atur backup otomatis "
+        "ke folder Google Drive pilihan Anda."
+    )
+
+    st.subheader("1. Tanggal yang belum diisi")
+    reminder = missing_dates()
+    if not reminder:
+        st.success("Semua tanggal sejak 6 Desember 2026 sampai hari ini sudah terisi atau ditandai libur.")
+    else:
+        st.warning(reminder_text(reminder))
+        st.dataframe(
+            [{"Tanggal": row["label"], "Hari": row["day"], "Catatan": row["note"]} for row in reminder],
+            hide_index=True,
+        )
+        with st.expander("Tandai satu tanggal sebagai toko libur"):
+            options = {row["date"]: row["label"] for row in reminder}
+            picked = st.selectbox(
+                "Tanggal", [None, *options], format_func=lambda value: options.get(value, "Pilih tanggal"),
+                key="closed-pick",
+            )
+            closed_note = st.text_input("Catatan libur (opsional)", key="closed-note", placeholder="Contoh: tutup karena listrik mati")
+            if st.button("Tandai toko libur", disabled=picked is None):
+                try:
+                    save_day_note(picked, True, closed_note)
+                    st.success(f"{options[picked]} ditandai libur dan tidak lagi dihitung sebagai tanggal tertinggal.")
+                    st.rerun()
+                except sqlite3.Error as exc:
+                    st.error(f"Tidak dapat menyimpan: {exc}")
+
+    closed = closed_dates()
+    if closed:
+        st.caption("Tanggal yang sudah ditandai libur")
+        st.dataframe(
+            [{"Tanggal": row["label"], "Catatan": row["note"]} for row in closed],
+            hide_index=True,
+        )
+        with st.expander("Batalkan tanda libur"):
+            options = {row["date"]: row["label"] for row in closed}
+            picked = st.selectbox(
+                "Tanggal", [None, *options], format_func=lambda value: options.get(value, "Pilih tanggal"),
+                key="reopen-pick",
+            )
+            if st.button("Buka kembali tanggal ini", disabled=picked is None):
+                try:
+                    save_day_note(picked, False, "")
+                    st.success("Tanda libur dibatalkan; tanggal ini kembali diingatkan bila masih kosong.")
+                    st.rerun()
+                except sqlite3.Error as exc:
+                    st.error(f"Tidak dapat menyimpan: {exc}")
+
+    st.divider()
+    st.subheader("2. Backup otomatis")
+    settings = load_backup_settings()
+    st.caption(
+        "Backup dibuat setiap kali Anda menekan Simpan data harian. Bila folder tidak tersedia, "
+        "data tetap tersimpan dan muncul peringatan."
+    )
+    ready, reason = folder_ready(settings["folder"])
+    with st.form("backup-settings"):
+        enabled = st.checkbox("Aktifkan backup otomatis", value=settings["enabled"])
+        folder = st.text_input("Folder tujuan backup", value=str(settings["folder"]))
+        keep = st.number_input(
+            "Jumlah backup yang disimpan", min_value=1, max_value=365, step=1, value=int(settings["keep"])
+        )
+        if st.form_submit_button("Simpan pengaturan backup", type="primary", icon=":material/save:"):
+            try:
+                save_backup_settings(enabled, folder, int(keep))
+                st.success("Pengaturan backup tersimpan.")
+                st.rerun()
+            except ValueError as exc:
+                st.error(f"Pengaturan tidak disimpan: {exc}")
+
+    if ready:
+        st.success(f"Folder backup siap dipakai: {settings['folder']}")
+    else:
+        st.warning(
+            f"{reason} Periksa apakah Google Drive sedang aktif, lalu perbaiki alamat foldernya di atas. "
+            f"Contoh alamat standar: {BACKUP_FOLDER_DEFAULT}"
+        )
+
+    if st.button("Buat backup sekarang", icon=":material/cloud_upload:"):
+        ok, message = run_auto_backup()
+        if ok:
+            st.success(message)
+        else:
+            st.warning(message)
+
+    with st.expander("Cara memulihkan dari folder backup"):
+        st.markdown(
+            f"1. Tutup aplikasi supaya tidak ada data yang sedang ditulis.\n"
+            f"2. Buka folder backup, misalnya `{settings['folder']}`.\n"
+            "3. Pilih berkas `laundry-YYYYMMDD-HHMMSS.sqlite3` sesuai waktu yang diinginkan.\n"
+            f"4. Salin berkas itu ke folder `data` di dalam folder aplikasi, "
+            f"lalu ubah namanya menjadi `laundry.sqlite3` (simpan dulu berkas lama bila perlu).\n"
+            "5. Jalankan ulang aplikasi; data kembali seperti saat backup dibuat.\n\n"
+            f"Folder ini menyimpan maksimal {settings['keep']} backup terbaru; berkas terlama "
+            "dihapus otomatis saat backup baru dibuat."
+        )
+    st.caption(f"Database aplikasi: {DATABASE_PATH}")
     st.stop()
 
 if page == "Ekspor & backup":
@@ -956,6 +1199,12 @@ else:
                 shifts.append((person["id"], arrival or None, departure or None, old["hourly_rate"] if old else person["hourly_rate"]))
             save_day(date_key, cash, transfer, expense_rows, shifts)
             st.success("Data harian tersimpan.")
+            ok, message = run_auto_backup()
+            if ok:
+                st.info(message)
+            elif load_backup_settings()["enabled"]:
+                st.warning(f"Backup otomatis: {message}")
         except (ValueError, sqlite3.Error) as exc:
             st.error(f"Data tidak disimpan: {exc}")
     st.caption("Perhitungan gaji dan buku kas tersedia di menu Rekap; impor Excel di menu Impor Excel; ekspor dan backup di menu Ekspor & backup.")
+    st.caption("Pengaturan backup otomatis dan pengingat tanggal ada di menu Pengingat.")

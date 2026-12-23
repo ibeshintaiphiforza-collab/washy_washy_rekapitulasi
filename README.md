@@ -1,12 +1,12 @@
 # Rekap laundry
 
-Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji dan buku kas. Tahap 5 menambahkan tampilan rekap per minggu pada menu **Rekap**, tahap 6 menambahkan menu **Impor Excel**, tahap 7 menambahkan menu **Ekspor & backup**, dan menu **Analisis** menambahkan pembacaan data tanpa mengubah apa pun.
+Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji dan buku kas. Tahap 5 menambahkan tampilan rekap per minggu pada menu **Rekap**, tahap 6 menambahkan menu **Impor Excel**, tahap 7 menambahkan menu **Ekspor & backup**, dan menu **Analisis** menambahkan pembacaan data tanpa mengubah apa pun. Fitur tambahan tahap A menambahkan menu **Cocokkan kas**, menu **Pengingat**, dan backup otomatis setiap kali data harian disimpan.
 
 ## Tampilan
 
 Tampilan memakai tema gelap biru tua dengan aksen cyan dan ungu. Pengaturannya ada di `.streamlit/config.toml` (warna, huruf, dan ukuran) ditambah CSS di dalam `streamlit_app.py`. Semua itu hanya mengatur tampilan; perhitungan, database, impor, dan ekspor tidak berubah.
 
-Menu di sidebar berupa tombol besar berikon: **Rekap**, **Analisis**, **Input harian**, **Karyawan**, **Impor Excel**, dan **Ekspor & backup**. Menu yang sedang dibuka menyala. Halaman **Rekap** menampilkan saldo berjalan paling menonjol, kartu ringkasan, grafik interaktif, dan tabel. Halaman **Input harian** mengelompokkan omzet, belanja, dan jam kerja.
+Menu di sidebar berupa tombol besar berikon: **Rekap**, **Analisis**, **Cocokkan kas**, **Input harian**, **Karyawan**, **Impor Excel**, **Ekspor & backup**, dan **Pengingat**. Menu yang sedang dibuka menyala. Halaman **Rekap** menampilkan saldo berjalan paling menonjol, kartu ringkasan, grafik interaktif, dan tabel. Halaman **Input harian** mengelompokkan omzet, belanja, dan jam kerja.
 
 Setelah mengubah `.streamlit/config.toml` atau berkas Python, hentikan aplikasi dengan `Ctrl+C` lalu jalankan ulang `python -m streamlit run streamlit_app.py` agar tema baru terbaca.
 
@@ -21,7 +21,9 @@ Setelah mengubah `.streamlit/config.toml` atau berkas Python, hentikan aplikasi 
 7. Buka **Impor Excel** untuk memuat rekap lama dari berkas Excel. Unggah berkas, periksa pratinjau beserta masalah yang ditemukan, lalu tekan tombol konfirmasi untuk menyimpan. Data baru tidak disimpan sebelum tombol itu ditekan.
 8. Buka **Analisis** untuk membaca data tanpa mengubah apa pun. Pilih periode **Minggu**, **Bulan**, atau **Rentang tanggal**, lalu lihat ringkasan singkat, laba usaha beserta persentasenya, perbandingan dengan periode sebelumnya yang jumlah harinya sama, rata-rata omzet per hari Minggu sampai Sabtu, hari teramai dan tersepi, belanja per kategori, porsi cash dan transfer, gaji sebagai persentase omzet, omzet per jam kerja, serta daftar hari yang pengeluarannya lebih besar daripada omzet. Laba usaha berbeda dari saldo kas karena laba menghitung seluruh transfer, sedangkan saldo kas menahan transfer yang belum dibukukan sampai hari Sabtu. Bila periode pembanding belum punya data, aplikasi mengatakannya dan tidak mengarang angka.
 9. Buka **Ekspor & backup** untuk mengunduh rekap sebagai berkas Excel baru (satu minggu atau semua data) atau membuat cadangan database manual.
-10. Database lokal tersimpan di `data\laundry.sqlite3`. Untuk menghentikan aplikasi, kembali ke terminal dan tekan `Ctrl+C`.
+10. Buka **Cocokkan kas** untuk memeriksa uang fisik. Isi uang di laci dan uang laundry di rekening, lihat selisihnya beserta keadaan **Cocok**, **Lebih**, atau **Kurang**, beri catatan, lalu simpan. Riwayat pemeriksaan tampil di bawah dan bisa dihapus satu per satu.
+11. Buka **Pengingat** untuk melihat tanggal yang belum diisi, menandai tanggal sebagai **toko libur**, mengubah pengaturan backup otomatis, atau membuat backup sekarang. Peringatan singkat juga muncul di halaman **Rekap**.
+12. Database lokal tersimpan di `data\laundry.sqlite3`. Untuk menghentikan aplikasi, kembali ke terminal dan tekan `Ctrl+C`.
 
 ## Menu Impor Excel
 
@@ -54,4 +56,27 @@ Perilaku impor:
 - **Buat backup sekarang** menyalin database ke `data\backup\laundry-YYYYMMDD-HHMMSS.sqlite3` tanpa mengubah database aslinya. Impor Excel juga membuat cadangan dengan cara yang sama sebelum menyimpan.
 - **Cara memulihkan backup**: tutup aplikasi, ganti nama `data\laundry.sqlite3` menjadi `laundry-lama.sqlite3`, salin berkas cadangan dari `data\backup\` ke `data\` dan ubah namanya menjadi `laundry.sqlite3`, lalu jalankan ulang aplikasi.
 
-Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, aturan impor Excel, serta perhitungan menu Analisis. File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.
+## Fitur tambahan tahap A
+
+### Menu Cocokkan kas
+
+- Pemilik memasukkan **uang di laci** dan **uang laundry di rekening**, lalu aplikasi membandingkan jumlahnya dengan **Menurut aplikasi**.
+- Angka pembanding adalah **saldo berjalan ditambah transfer yang belum dibukukan**. Transfer mingguan baru menambah saldo kas pada hari Sabtu, padahal uangnya sudah masuk rekening, sehingga uang fisik harus dibandingkan dengan saldo berjalan **plus** transfer yang belum dibukukan.
+- Selisih ditampilkan sebagai **Cocok**, **Lebih**, atau **Kurang**, beserta nominalnya dan kolom catatan.
+- Setiap pemeriksaan disimpan sebagai riwayat. Angka pembanding disimpan bersama hasil pemeriksaan, jadi riwayat lama tidak berubah ketika data baru masuk. Riwayat dapat dihapus satu per satu.
+- Menu ini hanya membaca hasil perhitungan; aturan tahap 4 tidak diubah.
+
+### Menu Pengingat
+
+- Menampilkan tanggal sejak 6 Desember 2026 yang belum punya catatan harian.
+- Setiap tanggal dapat ditandai **toko libur**; tanggal itu tidak lagi dianggap tertinggal dan dapat dibuka kembali.
+- Peringatan singkat muncul di halaman **Rekap** beserta tombol menuju halaman ini.
+
+### Backup otomatis
+
+- Setiap kali data harian disimpan, aplikasi menyalin database ke folder Google Drive pilihan pemilik dan menyimpan **30 backup terakhir**.
+- Folder bawaan adalah `G:\My Drive\Washy Washy Backup`. Folder itu dibuat otomatis bila folder induknya sudah ada; bila gagal, aplikasi menampilkan peringatan dan **data tetap tersimpan**.
+- Pengaturan aktif/mati, folder, dan jumlah backup yang disimpan diubah dari halaman **Pengingat**. Tombol **Buat backup sekarang** menjalankan backup manual kapan saja.
+- Susunan database bertambah tabel `cash_counts` dan `day_notes`, dan `schema_version` menjadi `"3"`. Tabel lama serta aturan perhitungan tidak diubah, dan database lama otomatis mendapat tabel baru tanpa kehilangan data.
+
+Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, aturan impor Excel, perhitungan menu Analisis, serta fitur tambahan tahap A (pencocokan kas, backup otomatis, dan pengingat tanggal). File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.

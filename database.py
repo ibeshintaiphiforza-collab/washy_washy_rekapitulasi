@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
 DATABASE_PATH = Path(__file__).resolve().parent / "data" / "laundry.sqlite3"
@@ -38,9 +39,27 @@ def initialize_database(path: Path = DATABASE_PATH) -> None:
                 PRIMARY KEY(date, employee_id)
             );
         """)
+        # Tahap A: tabel tambahan. Semua memakai CREATE TABLE IF NOT EXISTS,
+        # jadi database lama tetap aman dan tidak ada tabel lama yang diubah.
+        connection.executescript("""
+            CREATE TABLE IF NOT EXISTS cash_counts (
+                id INTEGER PRIMARY KEY,
+                date TEXT NOT NULL,
+                drawer INTEGER NOT NULL CHECK(drawer >= 0),
+                bank INTEGER NOT NULL CHECK(bank >= 0),
+                expected INTEGER NOT NULL DEFAULT 0,
+                note TEXT NOT NULL DEFAULT '',
+                recorded_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS day_notes (
+                date TEXT PRIMARY KEY,
+                closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0, 1)),
+                note TEXT NOT NULL DEFAULT ''
+            );
+        """)
         connection.execute(
             "INSERT OR REPLACE INTO app_metadata (key, value) VALUES (?, ?)",
-            ("schema_version", "2"),
+            ("schema_version", "3"),
         )
 
 
@@ -95,3 +114,54 @@ def save_day(date: str, cash: int, transfer: int, expenses: list[tuple[str, int]
         connection.execute("DELETE FROM shifts WHERE date=?", (date,))
         connection.executemany("INSERT INTO shifts (date, employee_id, arrival, departure, hourly_rate) VALUES (?, ?, ?, ?, ?)",
                                [(date, *shift) for shift in shifts])
+
+
+def save_cash_count(date: str, drawer: int, bank: int, expected: int, note: str = "",
+                    path: Path = DATABASE_PATH, recorded_at: str | None = None) -> int:
+    """Simpan satu pemeriksaan uang fisik; riwayat lama tidak pernah dihapus."""
+    if drawer < 0 or bank < 0:
+        raise ValueError("Uang di laci dan di rekening tidak boleh negatif.")
+    stamp = recorded_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with closing(connect(path)) as connection, connection:
+        cursor = connection.execute(
+            "INSERT INTO cash_counts (date, drawer, bank, expected, note, recorded_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (date, int(drawer), int(bank), int(expected), note.strip(), stamp),
+        )
+        return int(cursor.lastrowid)
+
+
+def cash_counts(path: Path = DATABASE_PATH, limit: int | None = None) -> list[sqlite3.Row]:
+    """Riwayat pemeriksaan kas, terbaru lebih dulu."""
+    query = "SELECT * FROM cash_counts ORDER BY recorded_at DESC, id DESC"
+    if limit is not None:
+        query += f" LIMIT {int(limit)}"
+    with closing(connect(path)) as connection:
+        return connection.execute(query).fetchall()
+
+
+def delete_cash_count(count_id: int, path: Path = DATABASE_PATH) -> None:
+    """Hapus satu baris riwayat pemeriksaan kas yang salah isi."""
+    with closing(connect(path)) as connection, connection:
+        result = connection.execute("DELETE FROM cash_counts WHERE id=?", (int(count_id),))
+        if result.rowcount != 1:
+            raise ValueError("Riwayat pemeriksaan kas tidak ditemukan.")
+
+
+def day_notes(path: Path = DATABASE_PATH) -> dict[str, dict]:
+    """Catatan per tanggal: penanda toko libur dan keterangan singkat."""
+    with closing(connect(path)) as connection:
+        return {
+            row["date"]: {"closed": bool(row["closed"]), "note": row["note"]}
+            for row in connection.execute("SELECT date, closed, note FROM day_notes")
+        }
+
+
+def save_day_note(date: str, closed: bool, note: str = "", path: Path = DATABASE_PATH) -> None:
+    """Tandai satu tanggal sebagai libur atau beri keterangan tanpa mengubah omzet."""
+    with closing(connect(path)) as connection, connection:
+        connection.execute(
+            "INSERT INTO day_notes (date, closed, note) VALUES (?, ?, ?) "
+            "ON CONFLICT(date) DO UPDATE SET closed=excluded.closed, note=excluded.note",
+            (date, int(bool(closed)), note.strip()),
+        )
