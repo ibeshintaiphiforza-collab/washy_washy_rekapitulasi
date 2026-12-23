@@ -1,9 +1,31 @@
 import sqlite3
-from datetime import date, time
+from datetime import date, time, timedelta
 
 import pandas as pd
 import streamlit as st
 
+from analysis import (
+    MODES as ANALYSIS_MODES,
+    all_days,
+    busiest_day,
+    compare,
+    expense_by_category,
+    expense_rows,
+    expenses_in_period,
+    loss_days,
+    month_bounds,
+    month_label,
+    narrative,
+    percent,
+    period_label,
+    previous_window,
+    quietest_day,
+    revenue,
+    select_days,
+    spending,
+    summarise,
+    weekday_averages,
+)
 from database import DATABASE_PATH, employees, initialize_database, load_day, save_day, save_employee
 from excel_import import WARNING, apply_import, build_preview, read_workbook
 from expense_categories import CHOICES as BELANJA_CHOICES, CUSTOM as BELANJA_CUSTOM
@@ -29,6 +51,7 @@ st.set_page_config(
 
 MENU = [
     ("Rekap", ":material/insights:"),
+    ("Analisis", ":material/query_stats:"),
     ("Input harian", ":material/edit_note:"),
     ("Karyawan", ":material/group:"),
     ("Impor Excel", ":material/upload_file:"),
@@ -356,6 +379,264 @@ if page == "Rekap":
                     st.markdown(f"**{human_date(day['date'])}** — gaji {rupiah(day['wage'])} (tidak ada jam kerja)")
 
     st.caption("Butuh berkas Excel? Gunakan menu Ekspor & backup.")
+    st.stop()
+
+
+def _analysis_chart(days: list[dict]) -> None:
+    """Grafik batang interaktif omzet dan pengeluaran harian pada periode analisis."""
+    if not days:
+        return
+    labels = [short_date(day["date"]) for day in days]
+    spec = {
+        "title": {"show": False},
+        "color": ["#22D3EE", "#A78BFA", "#FB7185"],
+        "tooltip": {
+            "trigger": "axis",
+            "backgroundColor": "rgba(11, 18, 38, 0.95)",
+            "borderColor": "#24314F",
+            "textStyle": {"color": "#E8EEFF"},
+            "formatter": "{b}<br/>{a}: Rp {c}",
+        },
+        "legend": {"top": 0, "textStyle": {"color": "#CBD5E1"}},
+        "grid": {"left": 12, "right": 16, "top": 48, "bottom": 8, "containLabel": True},
+        "xAxis": {
+            "type": "category",
+            "data": labels,
+            "axisLabel": {"color": "#94A3B8"},
+            "axisLine": {"lineStyle": {"color": "#24314F"}},
+        },
+        "yAxis": {
+            "type": "value",
+            "name": "Rupiah",
+            "nameTextStyle": {"color": "#94A3B8"},
+            "axisLabel": {"color": "#94A3B8"},
+            "splitLine": {"lineStyle": {"color": "rgba(36, 49, 79, 0.6)"}},
+        },
+        "series": [
+            {"name": "Omzet", "type": "bar", "data": [revenue(day) for day in days],
+             "emphasis": {"focus": "series"}},
+            {"name": "Gaji", "type": "bar", "data": [day["wage"] for day in days],
+             "emphasis": {"focus": "series"}},
+            {"name": "Belanja", "type": "bar", "data": [day["shopping"] for day in days],
+             "emphasis": {"focus": "series"}},
+        ],
+    }
+    st.echarts_chart(spec, height=360, key="chart-analisis")
+
+
+if page == "Analisis":
+    st.header("Analisis usaha")
+    st.caption(
+        "Hanya membaca data yang sudah ada. Aturan perhitungan dan isi database tidak diubah."
+    )
+    report = build_report()
+    days = all_days(report)
+    if not days:
+        st.info("Belum ada data harian. Tambahkan lewat menu Input harian atau Impor Excel.")
+        st.stop()
+
+    st.session_state.setdefault("analisis-mode", ANALYSIS_MODES[0])
+    mode = st.radio("Pilih periode", ANALYSIS_MODES, key="analisis-mode", horizontal=True)
+
+    first_day = date.fromisoformat(days[0]["date"])
+    last_day = date.fromisoformat(days[-1]["date"])
+    if mode == "Minggu":
+        starts = {week["start"]: week_label(week) for week in report["weeks"]}
+        chosen_start = st.selectbox(
+            "Minggu (Minggu–Sabtu)",
+            list(starts),
+            format_func=lambda value: starts[value],
+            key="analisis-week",
+        )
+        start = date.fromisoformat(chosen_start)
+        end = start + timedelta(days=6)
+    elif mode == "Bulan":
+        months = []
+        cursor = first_day.replace(day=1)
+        while cursor <= last_day:
+            months.append(cursor)
+            cursor = cursor.replace(year=cursor.year + 1, month=1) if cursor.month == 12 else cursor.replace(month=cursor.month + 1)
+        chosen_month = st.selectbox(
+            "Bulan",
+            months,
+            format_func=month_label,
+            key="analisis-month",
+        )
+        start, end = month_bounds(chosen_month)
+    else:
+        picked = st.date_input(
+            "Rentang tanggal",
+            value=(first_day, last_day),
+            min_value=first_day,
+            max_value=last_day,
+            key="analisis-range",
+        )
+        if isinstance(picked, (tuple, list)) and len(picked) == 2:
+            start, end = picked
+        else:
+            start = end = picked
+
+    selected = select_days(days, start, end)
+    summary = summarise(selected)
+    st.markdown(f"**Periode: {period_label(start, end)}**")
+
+    prev_start, prev_end = previous_window(start, end)
+    previous_summary = summarise(select_days(days, prev_start, prev_end))
+    comparison = compare(summary, previous_summary)
+    busiest = busiest_day(selected)
+    quietest = quietest_day(selected)
+    losses = loss_days(selected)
+
+    st.subheader("Ringkasan")
+    for line in narrative(summary, comparison, selected, busiest, quietest, losses):
+        st.markdown(f"- {line}")
+
+    if not selected:
+        st.warning(
+            "Tidak ada data pada periode ini. Pilih periode lain; belum ada angka yang bisa dianalisis."
+        )
+        st.stop()
+
+    _metric_card("Laba usaha", rupiah(summary["laba"]), hero=True)
+    st.write("")
+    _metrics(
+        [
+            ("Omzet", rupiah(summary["omzet"])),
+            ("Omzet cash", rupiah(summary["cash"])),
+            ("Omzet transfer", rupiah(summary["transfer"])),
+            ("Gaji", rupiah(summary["wage"])),
+            ("Belanja", rupiah(summary["shopping"])),
+            ("Laba atas omzet", percent(summary["laba_percent"])),
+        ],
+        columns=3,
+    )
+
+    st.subheader("Laba usaha dibanding saldo kas")
+    st.caption(
+        "Laba usaha memakai **seluruh** omzet transfer pada periode ini, termasuk transfer yang belum "
+        "dibukukan pada hari Sabtu. Saldo kas di menu Rekap baru menambahkan transfer setelah minggu itu "
+        "punya hari Sabtu, jadi kedua angka ini memang berbeda dan tidak boleh dianggap sama."
+    )
+    st.caption(
+        f"Pada periode ini transfer yang sudah dibukukan {rupiah(summary['booked_transfer'])} dan yang "
+        f"belum dibukukan {rupiah(summary['unbooked_transfer'])}."
+    )
+
+    st.subheader("Perbandingan dengan periode sebelumnya")
+    st.caption(
+        f"Pembanding: {period_label(prev_start, prev_end)} "
+        f"({previous_summary['days']} hari data, sama panjangnya dengan periode ini)."
+    )
+    if comparison is None:
+        st.info(
+            "Data periode pembanding belum cukup, jadi perbandingan naik atau turun belum bisa dihitung. "
+            "Tidak ada angka prediksi yang dibuat."
+        )
+    else:
+        rows = []
+        for key, label in (("laba", "Laba usaha"), ("omzet", "Omzet"), ("wage", "Gaji"), ("shopping", "Belanja")):
+            item = comparison[key]
+            rows.append(
+                {
+                    "Ukuran": label,
+                    "Periode ini": rupiah(item["now"]),
+                    "Sebelumnya": rupiah(item["before"]),
+                    "Selisih": rupiah(item["difference"]),
+                    "Persen": percent(item["percent"]),
+                    "Arah": item["direction"],
+                }
+            )
+        st.dataframe(rows, hide_index=True)
+
+    st.subheader("Rata-rata omzet per hari")
+    averages = weekday_averages(selected)
+    st.dataframe(
+        [
+            {
+                "Hari": row["name"],
+                "Jumlah hari": row["days"],
+                "Total omzet": rupiah(row["total"]),
+                "Rata-rata omzet": "—" if row["average"] is None else rupiah(row["average"]),
+            }
+            for row in averages
+        ],
+        hide_index=True,
+    )
+    if busiest is not None and quietest is not None:
+        columns = st.columns(2)
+        columns[0].metric("Hari teramai", human_date(busiest["date"]), rupiah(revenue(busiest)), border=True)
+        columns[1].metric("Hari tersepi", human_date(quietest["date"]), rupiah(revenue(quietest)), border=True)
+    st.caption(f"Periode ini memuat {summary['days']} hari data.")
+
+    st.subheader("Belanja per kategori")
+    period_expenses = expenses_in_period(expense_rows(), start, end)
+    categories = expense_by_category(period_expenses)
+    if categories:
+        st.dataframe(
+            [
+                {"Kategori": row["name"], "Jumlah catatan": row["count"], "Total": rupiah(row["amount"])}
+                for row in categories
+            ],
+            hide_index=True,
+        )
+        st.caption(f"Total belanja periode ini {rupiah(sum(row['amount'] for row in categories))}.")
+    else:
+        st.write("Belum ada belanja tercatat pada periode ini.")
+
+    st.subheader("Porsi cash dan transfer")
+    if summary["omzet"]:
+        st.dataframe(
+            [
+                {"Sumber": "Cash", "Nominal": rupiah(summary["cash"]), "Porsi": percent(summary["cash_percent"])},
+                {"Sumber": "Transfer", "Nominal": rupiah(summary["transfer"]), "Porsi": percent(summary["transfer_percent"])},
+            ],
+            hide_index=True,
+        )
+    else:
+        st.write("Belum ada omzet pada periode ini, jadi porsinya belum bisa dihitung.")
+
+    st.subheader("Gaji dan jam kerja")
+    _metrics(
+        [
+            ("Gaji atas omzet", percent(summary["wage_percent"])),
+            ("Belanja atas omzet", percent(summary["shopping_percent"])),
+            ("Jam kerja", _hours(summary["minutes"])),
+            ("Omzet per jam kerja", "—" if summary["revenue_per_hour"] is None else rupiah(summary["revenue_per_hour"])),
+        ],
+        columns=2,
+    )
+    if summary["revenue_per_hour"] is None:
+        st.caption("Belum ada jam kerja tercatat pada periode ini, jadi omzet per jam kerja belum bisa dihitung.")
+    else:
+        st.caption(
+            f"Omzet {rupiah(summary['omzet'])} dibagi {_hours(summary['minutes'])} jam kerja tercatat "
+            "pada hari-hari yang ada datanya."
+        )
+
+    st.subheader("Hari dengan pengeluaran melebihi omzet")
+    if losses:
+        st.dataframe(
+            [
+                {
+                    "Tanggal": human_date(day["date"]),
+                    "Omzet": rupiah(revenue(day)),
+                    "Gaji": rupiah(day["wage"]),
+                    "Belanja": rupiah(day["shopping"]),
+                    "Kekurangan": rupiah(spending(day) - revenue(day)),
+                }
+                for day in losses
+            ],
+            hide_index=True,
+        )
+    else:
+        st.write("Tidak ada hari yang pengeluarannya melebihi omzet pada periode ini.")
+
+    st.subheader("Omzet dan pengeluaran harian")
+    _analysis_chart(selected)
+
+    st.caption(
+        "Analisis ini hanya membaca data. Angka pada menu Rekap tetap mengikuti aturan pembukuan tahap 4."
+    )
     st.stop()
 
 people = employees()

@@ -1,12 +1,12 @@
 # Rekap laundry
 
-Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji dan buku kas. Tahap 5 menambahkan tampilan rekap per minggu pada menu **Rekap**, tahap 6 menambahkan menu **Impor Excel**, dan tahap 7 menambahkan menu **Ekspor & backup**.
+Tahap 4 menyediakan pengaturan karyawan, input harian, serta perhitungan gaji dan buku kas. Tahap 5 menambahkan tampilan rekap per minggu pada menu **Rekap**, tahap 6 menambahkan menu **Impor Excel**, tahap 7 menambahkan menu **Ekspor & backup**, dan menu **Analisis** menambahkan pembacaan data tanpa mengubah apa pun.
 
 ## Tampilan
 
 Tampilan memakai tema gelap biru tua dengan aksen cyan dan ungu. Pengaturannya ada di `.streamlit/config.toml` (warna, huruf, dan ukuran) ditambah CSS di dalam `streamlit_app.py`. Semua itu hanya mengatur tampilan; perhitungan, database, impor, dan ekspor tidak berubah.
 
-Menu di sidebar berupa tombol besar berikon: **Rekap**, **Input harian**, **Karyawan**, **Impor Excel**, dan **Ekspor & backup**. Menu yang sedang dibuka menyala. Halaman **Rekap** menampilkan saldo berjalan paling menonjol, kartu ringkasan, grafik interaktif, dan tabel. Halaman **Input harian** mengelompokkan omzet, belanja, dan jam kerja.
+Menu di sidebar berupa tombol besar berikon: **Rekap**, **Analisis**, **Input harian**, **Karyawan**, **Impor Excel**, dan **Ekspor & backup**. Menu yang sedang dibuka menyala. Halaman **Rekap** menampilkan saldo berjalan paling menonjol, kartu ringkasan, grafik interaktif, dan tabel. Halaman **Input harian** mengelompokkan omzet, belanja, dan jam kerja.
 
 Setelah mengubah `.streamlit/config.toml` atau berkas Python, hentikan aplikasi dengan `Ctrl+C` lalu jalankan ulang `python -m streamlit run streamlit_app.py` agar tema baru terbaca.
 
@@ -19,8 +19,9 @@ Setelah mengubah `.streamlit/config.toml` atau berkas Python, hentikan aplikasi 
 5. Buka **Input harian**, pilih tanggal, isi omzet dan belanja, lalu isi kedua jam kerja atau kosongkan keduanya untuk libur. Konfirmasi jika jam pulang lebih awal daripada jam datang. Simpan dan pilih tanggal itu kembali untuk memeriksa data. Menyimpan ulang mengganti data tanggal tersebut. Tabel belanja bisa diketik langsung: pilih keterangan dari daftar **Belanja**, **Listrik**, **Makan**, **Rokok**, **Gaji (Ongkos)**, atau **Lainnya** yang diisi sendiri, isi nominalnya, lalu tambah atau hapus baris sesuai kebutuhan. Total belanja hari itu langsung tampil di bawah tabel.
 6. Buka **Rekap** untuk memilih minggu (Minggu–Sabtu) dan melihat ringkasan omzet cash, transfer, gaji, belanja, saldo minggu, saldo berjalan, dan transfer belum dibukukan, lengkap dengan tabel harian, gaji per karyawan, dan grafik omzet dibanding pengeluaran. Gaji dihitung dari jam kerja dikali tarif per jam (dibulatkan ke rupiah terdekat). Sebelum Sabtu, omzet transfer ditampilkan sebagai `Transfer belum dibukukan` dan belum menambah saldo kas. Tabel gaji berisi satu baris per karyawan untuk periode yang dipilih, ditutup baris `TOTAL`; nominal negatif ditulis seperti `-Rp146.500`.
 7. Buka **Impor Excel** untuk memuat rekap lama dari berkas Excel. Unggah berkas, periksa pratinjau beserta masalah yang ditemukan, lalu tekan tombol konfirmasi untuk menyimpan. Data baru tidak disimpan sebelum tombol itu ditekan.
-8. Buka **Ekspor & backup** untuk mengunduh rekap sebagai berkas Excel baru (satu minggu atau semua data) atau membuat cadangan database manual.
-9. Database lokal tersimpan di `data\laundry.sqlite3`. Untuk menghentikan aplikasi, kembali ke terminal dan tekan `Ctrl+C`.
+8. Buka **Analisis** untuk membaca data tanpa mengubah apa pun. Pilih periode **Minggu**, **Bulan**, atau **Rentang tanggal**, lalu lihat ringkasan singkat, laba usaha beserta persentasenya, perbandingan dengan periode sebelumnya yang jumlah harinya sama, rata-rata omzet per hari Minggu sampai Sabtu, hari teramai dan tersepi, belanja per kategori, porsi cash dan transfer, gaji sebagai persentase omzet, omzet per jam kerja, serta daftar hari yang pengeluarannya lebih besar daripada omzet. Laba usaha berbeda dari saldo kas karena laba menghitung seluruh transfer, sedangkan saldo kas menahan transfer yang belum dibukukan sampai hari Sabtu. Bila periode pembanding belum punya data, aplikasi mengatakannya dan tidak mengarang angka.
+9. Buka **Ekspor & backup** untuk mengunduh rekap sebagai berkas Excel baru (satu minggu atau semua data) atau membuat cadangan database manual.
+10. Database lokal tersimpan di `data\laundry.sqlite3`. Untuk menghentikan aplikasi, kembali ke terminal dan tekan `Ctrl+C`.
 
 ## Menu Impor Excel
 
@@ -38,10 +39,19 @@ Perilaku impor:
 - Database dicadangkan lebih dahulu ke `data\backup\` sebelum penyimpanan, dan lokasi cadangan ditampilkan setelah impor selesai.
 - Mengimpor ulang berkas yang sama tidak menggandakan data.
 
+## Menu Analisis
+
+- Pilihan periode **Minggu**, **Bulan**, atau **Rentang tanggal**. Menu ini hanya membaca data: tidak menyimpan, tidak mengubah aturan perhitungan, dan tidak mengubah database.
+- **Laba usaha** = omzet cash + seluruh transfer - gaji - belanja, ditampilkan bersama persentasenya terhadap omzet. Angka ini berbeda dari **saldo kas** pada menu Rekap: saldo kas menahan transfer yang belum dibukukan sampai hari Sabtu, sedangkan laba usaha menghitung seluruh transfer yang sudah masuk.
+- **Perbandingan periode sebelumnya** memakai rentang tepat sebelumnya dengan jumlah hari yang sama, ditampilkan dalam Rupiah dan persen. Bila periode pembanding belum punya data, aplikasi mengatakannya; persen ditulis `—` bila nilai pembandingnya nol.
+- **Rata-rata omzet per hari** Minggu sampai Sabtu, hari teramai, hari tersepi, dan jumlah hari data.
+- **Belanja per kategori**, **porsi cash dan transfer**, **gaji sebagai persentase omzet**, dan **omzet per jam kerja** (tidak ditampilkan bila belum ada jam kerja tercatat).
+- **Daftar hari yang pengeluarannya lebih besar daripada omzet**, yaitu hari dengan gaji ditambah belanja melebihi omzet.
+
 ## Menu Ekspor & backup
 
 - **Unduh rekap Excel** membuat berkas Excel baru berisi lembar `Ringkasan mingguan`, `Rincian harian`, `Gaji per karyawan`, dan `Keterangan`. Pilih satu minggu atau semua data. Berkas dibuat di memori lalu diunduh, jadi berkas Excel asli pemilik tidak pernah disentuh.
 - **Buat backup sekarang** menyalin database ke `data\backup\laundry-YYYYMMDD-HHMMSS.sqlite3` tanpa mengubah database aslinya. Impor Excel juga membuat cadangan dengan cara yang sama sebelum menyimpan.
 - **Cara memulihkan backup**: tutup aplikasi, ganti nama `data\laundry.sqlite3` menjadi `laundry-lama.sqlite3`, salin berkas cadangan dari `data\backup\` ke `data\` dan ubah namanya menjadi `laundry.sqlite3`, lalu jalankan ulang aplikasi.
 
-Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, serta aturan impor Excel. File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.
+Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, aturan impor Excel, serta perhitungan menu Analisis. File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.

@@ -8,6 +8,26 @@ from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
 
+from analysis import (
+    all_days,
+    busiest_day,
+    compare,
+    expense_by_category,
+    expense_rows,
+    expenses_in_period,
+    loss_days,
+    month_bounds,
+    month_label,
+    narrative,
+    percent,
+    previous_window,
+    quietest_day,
+    revenue,
+    select_days,
+    spending,
+    summarise,
+    weekday_averages,
+)
 from database import initialize_database, load_day, save_day, save_employee, employees
 from excel_import import DEFAULT_HOURLY_RATE, apply_import, build_preview, read_workbook
 from expense_categories import join_category, split_category
@@ -401,6 +421,194 @@ class ExportTests(unittest.TestCase):
                 connection.execute("SELECT value FROM app_metadata WHERE key='schema_version'").fetchone()[0],
                 "2",
             )
+
+
+class AnalysisTests(unittest.TestCase):
+    """Menu Analisis: hanya membaca data, tanpa mengubah aturan perhitungan."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = Path(self._directory.name) / "data.sqlite3"
+        initialize_database(self.path)
+        save_employee("Ani", 6000, True, path=self.path)
+        self.ani = employees(self.path)[0]["id"]
+        # Minggu pertama: 6-12 Desember 2026 (Minggu sampai Sabtu), sudah punya Sabtu.
+        save_day("2026-12-06", 211500, 119000, [("Belanja", 18000)],
+                 [(self.ani, "08:00", "16:00", 6000)], self.path)
+        save_day("2026-12-07", 132500, 228000, [],
+                 [(self.ani, "08:00", "12:00", 6000)], self.path)
+        save_day("2026-12-12", 117500, 126000, [], [], self.path)
+        # Minggu kedua: 13-19 Desember 2026.
+        save_day("2026-12-13", 100000, 15000, [], [], self.path)
+        save_day("2026-12-14", 10000, 0, [("Makan", 20000)],
+                 [(self.ani, "08:00", "16:00", 6000)], self.path)
+        save_day("2026-12-19", 50000, 10000, [("Rokok", 5000)],
+                 [(self.ani, "08:00", "10:00", 6000)], self.path)
+
+    def _days(self, start: str, end: str) -> list[dict]:
+        return select_days(all_days(build_report(self.path)), date.fromisoformat(start), date.fromisoformat(end))
+
+    def test_laba_uses_every_transfer_including_the_ones_the_cash_book_holds_back(self):
+        summary = summarise(self._days("2026-12-06", "2026-12-12"))
+        self.assertEqual(summary["days"], 3)
+        self.assertEqual(summary["cash"], 461500)
+        self.assertEqual(summary["transfer"], 473000)
+        self.assertEqual(summary["omzet"], 934500)
+        self.assertEqual(summary["wage"], 72000)
+        self.assertEqual(summary["shopping"], 18000)
+        self.assertEqual(summary["laba"], 844500)
+
+        partial = summarise(self._days("2026-12-13", "2026-12-18"))
+        self.assertEqual(partial["unbooked_transfer"], 15000)
+        self.assertEqual(partial["booked_transfer"], 0)
+        self.assertEqual(partial["omzet"], 125000)
+        self.assertEqual(partial["laba"], 57000)
+        week = next(week for week in build_report(self.path)["weeks"] if week["start"] == "2026-12-13")
+        self.assertEqual(week_summary(week)["booked_transfer"], 25000)
+        self.assertEqual(week_summary(week)["unbooked_transfer"], 0)
+
+    def test_empty_period_has_no_percentages_and_no_invented_numbers(self):
+        summary = summarise([])
+        self.assertEqual(summary["days"], 0)
+        self.assertEqual((summary["omzet"], summary["laba"]), (0, 0))
+        self.assertIsNone(summary["laba_percent"])
+        self.assertIsNone(summary["wage_percent"])
+        self.assertIsNone(summary["revenue_per_hour"])
+        self.assertEqual(percent(None), "—")
+
+    def test_percent_uses_indonesian_decimal_comma(self):
+        self.assertEqual(percent(12.4), "12,4%")
+        self.assertEqual(percent(0), "0,0%")
+        self.assertEqual(percent(-88.158), "-88,2%")
+
+    def test_previous_window_has_exactly_the_same_number_of_days(self):
+        self.assertEqual(
+            previous_window(date(2026, 12, 13), date(2026, 12, 19)),
+            (date(2026, 12, 6), date(2026, 12, 12)),
+        )
+        self.assertEqual(
+            previous_window(date(2026, 12, 6), date(2026, 12, 12)),
+            (date(2026, 11, 29), date(2026, 12, 5)),
+        )
+
+    def test_comparison_reports_rupiah_and_percent_change(self):
+        current = summarise(self._days("2026-12-13", "2026-12-19"))
+        previous = summarise(self._days("2026-12-06", "2026-12-12"))
+        comparison = compare(current, previous)
+        self.assertEqual(comparison["days"], 3)
+        self.assertEqual(comparison["laba"]["now"], 100000)
+        self.assertEqual(comparison["laba"]["before"], 844500)
+        self.assertEqual(comparison["laba"]["difference"], -744500)
+        self.assertEqual(comparison["laba"]["direction"], "turun")
+        self.assertEqual(percent(comparison["laba"]["percent"]), "-88,2%")
+        self.assertEqual(comparison["omzet"]["direction"], "turun")
+        self.assertEqual(comparison["wage"]["direction"], "turun")
+
+    def test_comparison_is_none_when_the_previous_period_has_no_data(self):
+        current = summarise(self._days("2026-12-06", "2026-12-12"))
+        previous = summarise(self._days("2026-11-29", "2026-12-05"))
+        self.assertEqual(previous["days"], 0)
+        self.assertIsNone(compare(current, previous))
+        self.assertIsNone(compare(summarise([]), previous))
+
+    def test_comparison_percent_is_none_when_the_previous_value_is_zero(self):
+        current = {"days": 1, "laba": 5000, "omzet": 5000, "wage": 0, "shopping": 0}
+        previous = {"days": 1, "laba": 0, "omzet": 0, "wage": 0, "shopping": 0}
+        comparison = compare(current, previous)
+        self.assertEqual(comparison["laba"]["difference"], 5000)
+        self.assertEqual(comparison["laba"]["direction"], "naik")
+        self.assertIsNone(comparison["laba"]["percent"])
+        self.assertEqual(percent(comparison["laba"]["percent"]), "—")
+
+    def test_weekday_average_covers_sunday_to_saturday_and_finds_busiest_and_quietest(self):
+        days = self._days("2026-12-13", "2026-12-19")
+        rows = weekday_averages(days)
+        self.assertEqual([row["name"] for row in rows],
+                         ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"])
+        by_name = {row["name"]: row for row in rows}
+        self.assertEqual((by_name["Minggu"]["days"], by_name["Minggu"]["average"]), (1, 115000))
+        self.assertEqual((by_name["Senin"]["days"], by_name["Senin"]["average"]), (1, 10000))
+        self.assertEqual((by_name["Rabu"]["days"], by_name["Rabu"]["average"]), (0, None))
+        self.assertEqual((by_name["Sabtu"]["days"], by_name["Sabtu"]["average"]), (1, 60000))
+        self.assertEqual(busiest_day(days)["date"], "2026-12-13")
+        self.assertEqual(quietest_day(days)["date"], "2026-12-14")
+        self.assertEqual(summarise(days)["days"], 3)
+
+    def test_busiest_and_quietest_are_none_for_an_empty_period(self):
+        self.assertIsNone(busiest_day([]))
+        self.assertIsNone(quietest_day([]))
+
+    def test_loss_days_list_days_whose_spending_beats_revenue(self):
+        days = self._days("2026-12-13", "2026-12-19")
+        losses = loss_days(days)
+        self.assertEqual([day["date"] for day in losses], ["2026-12-14"])
+        self.assertEqual(revenue(losses[0]), 10000)
+        self.assertEqual(spending(losses[0]), 68000)
+        self.assertEqual(spending(losses[0]) - revenue(losses[0]), 58000)
+        self.assertEqual(loss_days(self._days("2026-12-06", "2026-12-12")), [])
+
+    def test_cash_and_transfer_share_add_up_to_one_hundred_percent(self):
+        summary = summarise(self._days("2026-12-13", "2026-12-19"))
+        self.assertAlmostEqual(summary["cash_percent"] + summary["transfer_percent"], 100.0)
+        self.assertEqual(percent(summary["cash_percent"]), "86,5%")
+        self.assertEqual(percent(summary["transfer_percent"]), "13,5%")
+
+    def test_wage_share_and_revenue_per_worked_hour(self):
+        summary = summarise(self._days("2026-12-13", "2026-12-19"))
+        self.assertEqual(summary["wage_percent"], 60000 / 185000 * 100)
+        self.assertEqual(summary["minutes"], 600)
+        self.assertEqual(summary["revenue_per_hour"], 18500)
+
+    def test_revenue_per_hour_is_none_without_recorded_hours(self):
+        summary = summarise(self._days("2026-12-13", "2026-12-13"))
+        self.assertEqual(summary["omzet"], 115000)
+        self.assertEqual(summary["minutes"], 0)
+        self.assertIsNone(summary["revenue_per_hour"])
+
+    def test_expenses_are_grouped_per_category(self):
+        rows = expense_rows(self.path)
+        self.assertEqual(len(rows), 3)
+        categories = expense_by_category(rows)
+        self.assertEqual([row["name"] for row in categories], ["Makan", "Belanja", "Rokok"])
+        self.assertEqual([row["amount"] for row in categories], [20000, 18000, 5000])
+        self.assertEqual(sum(row["count"] for row in categories), 3)
+
+    def test_imported_expense_labels_map_to_their_category(self):
+        save_day("2026-12-15", 5000, 0, [("BELANJA (LISTRIK)", 100000)], [], self.path)
+        categories = expense_by_category(expense_rows(self.path))
+        self.assertEqual([row["name"] for row in categories], ["Listrik", "Makan", "Belanja", "Rokok"])
+        self.assertEqual(categories[0]["amount"], 100000)
+
+    def test_period_expense_filter_and_month_bounds(self):
+        rows = expense_rows(self.path)
+        chosen = expenses_in_period(rows, date(2026, 12, 13), date(2026, 12, 19))
+        self.assertEqual([row["description"] for row in chosen], ["Makan", "Rokok"])
+        self.assertEqual(month_bounds(date(2026, 12, 15)), (date(2026, 12, 1), date(2026, 12, 31)))
+        self.assertEqual(month_label(date(2026, 12, 1)), "Desember 2026")
+
+    def test_analysis_only_reads_the_database(self):
+        before = self.path.read_bytes()
+        days = self._days("2026-12-06", "2026-12-19")
+        summarise(days)
+        loss_days(days)
+        weekday_averages(days)
+        expense_by_category(expense_rows(self.path))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_narrative_explains_when_the_comparison_is_not_possible(self):
+        days = self._days("2026-12-06", "2026-12-12")
+        summary = summarise(days)
+        lines = narrative(summary, None, days, busiest_day(days), quietest_day(days), loss_days(days))
+        self.assertTrue(any("belum punya data" in line for line in lines))
+        self.assertTrue(any("Laba usaha" in line for line in lines))
+        self.assertTrue(any("hari data" in line for line in lines))
+        self.assertTrue(any("pengeluarannya melebihi omzet" in line for line in lines))
+
+    def test_narrative_says_so_when_there_is_no_data_at_all(self):
+        lines = narrative(summarise([]), None, [], None, None, [])
+        self.assertEqual(len(lines), 1)
+        self.assertIn("Belum ada data", lines[0])
 
 
 if __name__ == "__main__":

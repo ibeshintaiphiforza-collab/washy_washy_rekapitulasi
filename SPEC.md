@@ -78,6 +78,19 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 - Nominal negatif ditulis dengan tanda minus di depan, misalnya `-Rp146.500`, bukan `Rp-146.500`.
 - Aturan perhitungan, susunan database, impor, dan ekspor tidak berubah.
 
+## Menu Analisis (hanya membaca)
+
+- Pilihan periode: **Minggu**, **Bulan**, atau **Rentang tanggal**.
+- **Laba usaha** = omzet cash + SELURUH transfer - gaji - belanja. Angka ini berbeda dari **saldo kas**: saldo kas menahan transfer yang belum dibukukan sampai hari Sabtu, sedangkan laba usaha menghitung seluruh transfer yang sudah masuk. Perbedaan itu dijelaskan pada halaman Analisis. Ditampilkan juga persentase laba terhadap omzet.
+- **Perbandingan periode sebelumnya** memakai rentang tepat sebelumnya dengan jumlah hari yang sama, ditampilkan dalam Rupiah dan persen (naik/turun). Bila salah satu periode belum punya data, aplikasi mengatakan datanya belum cukup dan tidak mengarang angka atau prediksi. Persen ditulis `—` bila nilai pembandingnya nol.
+- **Rata-rata omzet per hari** untuk Minggu sampai Sabtu, hari teramai, hari tersepi, dan jumlah hari yang ada datanya. Bila ada nilai yang sama, tanggal paling awal yang dipakai.
+- **Belanja per kategori** memakai pemetaan yang sama dengan menu Input harian.
+- **Porsi cash dan transfer** masing-masing sebagai persentase dari total omzet.
+- **Gaji sebagai persentase omzet**, belanja sebagai persentase omzet, dan **omzet per jam kerja** (total omzet dibagi total menit kerja yang tercatat). Omzet per jam kerja tidak ditampilkan bila belum ada jam kerja tercatat.
+- **Hari yang pengeluarannya lebih besar daripada omzet**, yaitu hari dengan gaji ditambah belanja melebihi omzet.
+- **Ringkasan singkat** dalam kalimat sederhana di bagian atas halaman.
+- Halaman Analisis hanya membaca data: tidak menyimpan, tidak mengubah aturan perhitungan, dan tidak mengubah susunan database.
+
 ## Kebutuhan tambahan
 
 - Kerjakan dan jelaskan pengujian tahap demi tahap, lalu tunggu persetujuan sebelum melanjutkan tahap berikutnya.
@@ -93,4 +106,4 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 6. Tambahkan impor historis dengan pratinjau dan pencegahan duplikasi; uji perhitungan dan lengkapi petunjuk. — dikerjakan dan sudah diuji pemilik; saldo berjalan per 22 Desember 2026 menunjukkan Rp1.536.100.
 7. Tambahkan ekspor Excel dan backup database manual beserta petunjuk pemulihan. — dikerjakan, menunggu persetujuan.
 
-**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan; impor Excel tahap 6 sudah diuji pemilik; tampilan rekap tahap 5 dan ekspor serta backup tahap 7 dikerjakan dan menunggu persetujuan.**
+**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan; impor Excel tahap 6 sudah diuji pemilik; tampilan rekap tahap 5 dan ekspor serta backup tahap 7 dikerjakan dan menunggu persetujuan; menu Analisis (hanya membaca) dikerjakan dan menunggu persetujuan.**
