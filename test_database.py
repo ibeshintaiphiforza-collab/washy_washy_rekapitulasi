@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -64,7 +65,7 @@ from database import (
     save_employee,
     save_routine_cost,
 )
-from database import PgCursor, PgRow, SCHEMA_VERSION, _translate
+from database import PgCursor, PgRow, SCHEMA_VERSION, _translate, connect
 from day_reminder import closed_dates, missing_dates, reminder_text
 from database import (
     delete_kasbon,
@@ -1802,6 +1803,208 @@ class AuthGateTests(unittest.TestCase):
     def test_the_password_is_compared_without_leaking_its_length(self):
             source = Path(__file__).with_name("auth.py").read_text(encoding="utf-8")
             self.assertIn("hmac.compare_digest", source)
+
+
+OLD_SCHEMA_SQL = """
+    CREATE TABLE app_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE employees (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+        hourly_rate INTEGER NOT NULL CHECK(hourly_rate >= 0),
+        active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1))
+    );
+    CREATE TABLE daily_entries (
+        date TEXT PRIMARY KEY, cash INTEGER NOT NULL CHECK(cash >= 0),
+        transfer INTEGER NOT NULL CHECK(transfer >= 0)
+    );
+    CREATE TABLE expenses (
+        id INTEGER PRIMARY KEY,
+        date TEXT NOT NULL REFERENCES daily_entries(date) ON DELETE CASCADE,
+        description TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount > 0)
+    );
+    CREATE TABLE shifts (
+        date TEXT NOT NULL REFERENCES daily_entries(date) ON DELETE CASCADE,
+        employee_id INTEGER NOT NULL REFERENCES employees(id),
+        arrival TEXT, departure TEXT,
+        hourly_rate INTEGER NOT NULL CHECK(hourly_rate >= 0),
+        PRIMARY KEY(date, employee_id)
+    );
+    INSERT INTO app_metadata (key, value) VALUES ('schema_version', '2');
+    INSERT INTO employees (id, name, hourly_rate, active)
+        VALUES (1, 'LULUK', 12000, 1), (2, 'SOLEH', 12000, 1);
+    INSERT INTO daily_entries (date, cash, transfer)
+        VALUES ('2026-12-06', 1374000, 970000), ('2026-12-07', 900000, 400000);
+    INSERT INTO expenses (id, date, description, amount)
+        VALUES (1, '2026-12-06', 'Deterjen', 200000);
+    INSERT INTO shifts (date, employee_id, arrival, departure, hourly_rate)
+        VALUES ('2026-12-06', 1, '08:00', '17:00', 12000);
+"""
+
+
+class OldSchemaImportTests(unittest.TestCase):
+    """Backup dari versi lama (skema 2) tetap bisa dibaca tanpa diubah.
+
+    Pemilik punya berkas backup dari sebelum tahap A, B, dan C. Berkas itu
+    belum punya tabel slip gaji, kasbon, biaya rutin, dan riwayat kas, jadi
+    pembacanya harus tahan terhadap tabel yang belum ada.
+    """
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.old = Path(self._directory.name) / "lama.sqlite3"
+        with closing(sqlite3.connect(self.old)) as connection, connection:
+            connection.executescript(OLD_SCHEMA_SQL)
+
+    def test_every_table_is_read_and_the_missing_ones_come_back_empty(self):
+        rows = read_source(self.old)
+        self.assertEqual(set(rows), set(TABLES))
+        self.assertEqual(len(rows["employees"]), 2)
+        self.assertEqual(len(rows["daily_entries"]), 2)
+        self.assertEqual(rows["payslips"], [])
+        self.assertEqual(rows["kasbon"], [])
+        self.assertEqual(rows["routine_costs"], [])
+        self.assertEqual(rows["cash_counts"], [])
+
+    def test_the_old_file_is_never_written_to(self):
+        before = self.old.read_bytes()
+        read_source(self.old)
+        self.assertEqual(self.old.read_bytes(), before)
+
+    def test_the_old_file_still_produces_the_same_report_as_before(self):
+        report = build_report(self.old)
+        summary = week_summary(report["weeks"][0])
+        self.assertEqual(summary["cash"], 2274000)
+        self.assertEqual(summary["wage"], 108000)
+        self.assertEqual(summary["shopping"], 200000)
+        self.assertEqual(summary["expense"], 308000)
+        # Minggu ini belum lengkap (baru Minggu dan Senin), jadi transfernya
+        # masih ditahan sebagai "belum dibukukan" dan belum menambah saldo.
+        self.assertEqual(summary["booked_transfer"], 0)
+        self.assertEqual(summary["unbooked_transfer"], 1370000)
+        self.assertEqual(summary["closing"], 1966000)
+        self.assertEqual(report["running_balance"], 1966000)
+
+    def test_an_old_file_can_be_copied_into_a_new_database_shape(self):
+        rows = read_source(self.old)
+        target = Path(self._directory.name) / "baru.sqlite3"
+        initialize_database(target)
+        write_sqlite(rows, target)
+        self.assertTrue(all(row["match"] for row in reconcile(rows, target)))
+
+
+@unittest.skipUnless(
+    os.environ.get("WASHY_TEST_DATABASE_URL"),
+    "butuh Postgres sungguhan; setel WASHY_TEST_DATABASE_URL untuk menjalankannya",
+)
+class PostgresBackendTests(unittest.TestCase):
+    """Uji langsung ke Postgres sungguhan: simpan, ubah, hapus, dan impor.
+
+    Dilewati pada pengujian biasa. Jalankan dengan menyalakan Postgres lebih
+    dahulu, lalu:
+        set WASHY_TEST_DATABASE_URL=postgresql://.../postgres
+        python -m unittest test_database.PostgresBackendTests -v
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls._saved_url = os.environ.get("DATABASE_URL")
+        os.environ["DATABASE_URL"] = os.environ["WASHY_TEST_DATABASE_URL"]
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._saved_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = cls._saved_url
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        initialize_database()
+        with closing(connect()) as connection, connection:
+            for table in reversed(TABLES):
+                connection.execute(f"DELETE FROM {table}")
+
+    def test_saving_and_editing_a_day_replaces_the_old_rows(self):
+        save_employee("LULUK", 12000, True)
+        employee_id = employees()[0]["id"]
+        save_day("2026-12-06", 100000, 50000, [("Deterjen", 25000), ("Listrik", 15000)],
+                 [(employee_id, "08:00", "17:00", 12000)])
+        entry, expenses_, shifts_ = load_day("2026-12-06")
+        self.assertEqual((entry["cash"], entry["transfer"]), (100000, 50000))
+        self.assertEqual(len(expenses_), 2)
+        save_day("2026-12-06", 120000, 60000, [("Deterjen", 30000)],
+                 [(employee_id, "08:00", "16:00", 12000)])
+        entry, expenses_, shifts_ = load_day("2026-12-06")
+        self.assertEqual((entry["cash"], entry["transfer"]), (120000, 60000))
+        self.assertEqual(len(expenses_), 1)
+        self.assertEqual(len(shifts_), 1)
+
+    def test_the_identity_sequence_continues_after_a_row_is_deleted(self):
+        first = save_cash_count("2026-12-06", 1, 2, 3, "pertama")
+        delete_cash_count(first)
+        self.assertEqual(save_cash_count("2026-12-07", 1, 2, 3, "kedua"), first + 1)
+
+    def test_importing_twice_never_doubles_the_data(self):
+        source = Path(self._directory.name) / "lokal.sqlite3"
+        saved = os.environ.pop("DATABASE_URL")
+        try:
+            initialize_database(source)
+            save_employee("LULUK", 12000, True, path=source)
+            save_day("2026-12-06", 100000, 50000, [("Deterjen", 25000)],
+                     [(1, "08:00", "17:00", 12000)], source)
+        finally:
+            os.environ["DATABASE_URL"] = saved
+        rows = read_source(source)
+        self.assertEqual(sum(import_local(rows)["inserted"].values()), 4)
+        self.assertEqual(sum(import_local(rows)["inserted"].values()), 0)
+        self.assertTrue(all(row["match"] for row in reconcile(rows)))
+
+    def test_a_table_left_empty_by_the_import_starts_numbering_at_one(self):
+        source = Path(self._directory.name) / "lokal.sqlite3"
+        saved = os.environ.pop("DATABASE_URL")
+        try:
+            initialize_database(source)
+            save_employee("LULUK", 12000, True, path=source)
+        finally:
+            os.environ["DATABASE_URL"] = saved
+        import_local(read_source(source))
+        self.assertEqual(save_cash_count("2026-12-06", 1, 2, 3, "pertama"), 1)
+
+    def test_a_table_filled_by_the_import_continues_after_the_highest_id(self):
+        source = Path(self._directory.name) / "lokal.sqlite3"
+        saved = os.environ.pop("DATABASE_URL")
+        try:
+            initialize_database(source)
+            save_employee("LULUK", 12000, True, path=source)
+            save_employee("SOLEH", 12000, True, path=source)
+        finally:
+            os.environ["DATABASE_URL"] = saved
+        import_local(read_source(source))
+        save_employee("DIAN", 10000, True)
+        ids = sorted(row["id"] for row in employees())
+        self.assertEqual(ids, [1, 2, 3])
+
+    def test_the_report_on_postgres_matches_the_report_on_sqlite(self):
+        source = Path(self._directory.name) / "lokal.sqlite3"
+        saved = os.environ.pop("DATABASE_URL")
+        try:
+            initialize_database(source)
+            save_employee("LULUK", 12000, True, path=source)
+            save_day("2026-12-06", 1374000, 970000, [("Deterjen", 200000)],
+                     [(1, "08:00", "17:00", 12000)], source)
+            save_day("2026-12-07", 900000, 400000, [], [], source)
+            sqlite_report = build_report(source)
+        finally:
+            os.environ["DATABASE_URL"] = saved
+        import_local(read_source(source))
+        postgres_report = build_report()
+        self.assertEqual(sqlite_report["running_balance"], postgres_report["running_balance"])
+        for index, week in enumerate(sqlite_report["weeks"]):
+            self.assertEqual(
+                week_summary(week),
+                week_summary(postgres_report["weeks"][index]),
+            )
 
 
 if __name__ == "__main__":

@@ -169,13 +169,15 @@ def apply_import(rows: dict[str, list[tuple]], path: Path = DATABASE_PATH) -> di
             report["inserted"][table] = inserted
             report["skipped"][table] = skipped
         # Urutan nomor urut diselaraskan lagi supaya baris baru sesudah impor
-        # tidak bertabrakan dengan id yang sudah dipakai data lokal.
+        # tidak bertabrakan dengan id yang sudah dipakai data lokal. Nilai
+        # berikutnya disetel ke max+1 dengan is_called=false, sehingga tabel
+        # yang masih kosong tetap memakai id 1 (bukan 2).
         for table in TABLES:
             if table in DATE_KEYS:
                 continue
             connection.execute(
                 f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
-                f"COALESCE((SELECT MAX(id) FROM {table}), 1), true)"
+                f"COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, false)"
             )
         upsert_metadata(connection, "imported_from_local", "1")
     return report

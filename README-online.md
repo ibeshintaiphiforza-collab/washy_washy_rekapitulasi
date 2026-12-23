@@ -96,8 +96,10 @@ Seluruh tabel: `app_metadata`, `employees`, `daily_entries`, `expenses`, `shifts
 ### Cara memastikan hasilnya benar
 
 1. Buka menu **Rekap** di aplikasi online, pilih minggu terakhir, lalu bandingkan **saldo berjalan** dengan versi lokal. Untuk data sampai 22 Desember 2026, angkanya harus tetap **Rp1.536.100**.
-2. Bandingkan juga: omzet cash **Rp3.406.500**, omzet transfer **Rp2.587.500**, belanja **Rp1.648.500**, gaji **Rp2.138.400**, saldo minggu **Rp671.000**.
-3. Kalau ada angka yang berbeda, jangan menyimpan data baru dulu. Jalankan menu **Impor data lokal** sekali lagi, atau hubungi saya.
+2. Bandingkan juga: omzet cash **Rp3.406.500**, omzet transfer **Rp2.587.500**, belanja **Rp1.648.500**, gaji **Rp2.138.400**, dan **saldo minggu 20–22 Desember Rp50.500**.
+3. Pada minggu yang sama, **transfer belum dibukukan** berjumlah **Rp671.000**. Angka itu belum masuk saldo, karena transfer mingguan baru dibukukan saat hari Sabtu. Jangan tertukar dengan saldo minggu.
+4. Saldo penutup tiap minggu: 6–12 Desember **Rp807.500**, 13–19 Desember **Rp678.100**, 20–26 Desember **Rp50.500**.
+5. Kalau ada angka yang berbeda, jangan menyimpan data baru dulu. Jalankan menu **Impor data lokal** sekali lagi, atau hubungi saya.
 
 ---
 
@@ -145,7 +147,49 @@ Menu yang hanya muncul di versi online: **Unduh backup** dan **Impor data lokal*
 
 ---
 
-## Bagian 7 — Kalau ada masalah
+## Bagian 7 — Hasil pengujian dengan Postgres sungguhan
+
+Mode Postgres **sudah diuji** terhadap database Postgres sungguhan (PostgreSQL 16.2), bukan hanya diperiksa tulisannya. Pengujian dijalankan pada salinan database, database asli tidak pernah disentuh.
+
+**Yang diuji dan hasilnya:**
+
+| Pengujian | Hasil |
+|---|---|
+| Membuat 10 tabel baru dari nol, `schema_version` = 5 | Lulus |
+| Simpan, ubah, dan hapus di seluruh tabel (karyawan, hari, belanja, absensi, kas, catatan, biaya rutin, slip, kasbon) | Lulus |
+| Menyimpan ulang satu hari yang sama: belanja dan absensi diganti, bukan ditambah | Lulus |
+| Nomor urut baris baru tidak bertabrakan setelah baris dihapus | Lulus |
+| Impor dari berkas lokal **skema lama (versi 2)** — berkas yang belum punya tabel slip, kasbon, biaya rutin, dan riwayat kas | Lulus |
+| Impor dari berkas lokal **skema 5** (versi sekarang) | Lulus |
+| Menekan impor dua kali: penambahan baris kedua = **0** (tidak dobel) | Lulus |
+| Data asli pemilik (17 hari, 3 karyawan, 45 absensi, 18 belanja, 83 baris) diimpor ke Postgres kosong | Lulus |
+| Pemeriksaan jumlah: hari 17, omzet cash Rp3.406.500, omzet transfer Rp2.587.500, belanja Rp1.648.500, absensi 45, karyawan 3 | Semua **sama** |
+| Seluruh 30 angka mingguan (omzet, transfer, gaji, belanja, saldo) versi lokal vs online | **Sama semua** |
+| Saldo berjalan 22 Desember 2026 | **Rp1.536.100** di kedua versi |
+| Isi menu Analisis (omzet, laba, persentase, omzet per jam) versi lokal vs online | **Sama semua** |
+| Tabel tidak bisa dibaca publik: 10 dari 10 tabel terkunci, hak akses publik dicabut | Lulus |
+
+**Satu kesalahan sungguhan ditemukan dan sudah diperbaiki.** Setelah impor, tabel yang tidak menerima satu baris pun dari berkas lokal akan memberi nomor **2** untuk baris baru pertamanya, bukan 1. Penyebabnya perintah penyelarasan nomor urut menyetel nilai terakhir ke 1, sehingga nomor berikutnya menjadi 2. Perbaikannya ada di `migrasi_online.py`, dan sekarang tabel kosong mulai dari 1 sedangkan tabel yang sudah berisi melanjutkan dari nomor tertinggi + 1.
+
+**Yang belum diuji, supaya tidak menimbulkan harapan berlebih:**
+
+- Menyimpan lewat **tampilan** Streamlit di mode Postgres belum diuji. Yang diuji adalah lapisan penyimpanannya langsung. Tampilan mode online sudah dicoba dibuka seluruh halamannya (12 menu, tanpa kesalahan), tetapi belum ada tombol simpan yang ditekan sungguhan di mode online.
+- Alur **Cocokkan kas** dan **slip gaji** lewat tampilan di mode Postgres juga belum diuji terpisah.
+- Pengujian dilakukan pada Postgres lokal, belum pada Supabase sungguhan. Karena keduanya Postgres, hasilnya seharusnya sama, tetapi baru bisa dipastikan setelah Anda menyambungkan Supabase.
+- Saat pengujian, ada beberapa kegagalan yang ternyata **bukan** kesalahan aplikasi, melainkan kesalahan naskah pengujian saya sendiri (data uji tertinggal dari pengujian sebelumnya, angka pembanding yang saya tebak salah, dan urutan penghapusan tabel yang salah). Setelah naskahnya dibetulkan, semuanya lulus. Saya laporkan apa adanya supaya Anda tahu tidak semua kegagalan berarti aplikasinya rusak.
+
+**Cara menjalankan pengujiannya sendiri:**
+
+```
+set WASHY_TEST_DATABASE_URL=postgresql://.../postgres
+python -m unittest test_database.PostgresBackendTests -v
+```
+
+Tanpa `WASHY_TEST_DATABASE_URL`, 6 pengujian itu dilewati dan 166 pengujian lain tetap berjalan.
+
+---
+
+## Bagian 8 — Kalau ada masalah
 
 | Gejala | Sebab dan jalan keluar |
 |---|---|
@@ -159,7 +203,7 @@ Menu yang hanya muncul di versi online: **Unduh backup** dan **Impor data lokal*
 
 ---
 
-## Bagian 8 — Yang tidak berubah
+## Bagian 9 — Yang tidak berubah
 
 - Perhitungan gaji: jam kerja × tarif per jam, dibulatkan ke rupiah terdekat. Jam pulang lebih awal daripada jam datang dianggap kerja lintas tengah malam.
 - Minggu pembukuan: Minggu sampai Sabtu.
