@@ -120,6 +120,27 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 - Tabel baru `cash_counts` dan `day_notes`; `schema_version` menjadi `"3"`.
 - Tabel dan aturan perhitungan lama tidak diubah. `initialize_database` memakai `CREATE TABLE IF NOT EXISTS`, sehingga database lama otomatis mendapat tabel baru tanpa kehilangan data.
 
+## Fitur tambahan tahap B
+
+### 4. Biaya rutin bulanan
+
+- Biaya rutin (sewa, air, detergen, cicilan, dan sejenisnya) diisi per bulan pada menu **Biaya rutin**.
+- Nominal bulanan **dibagi rata ke setiap hari** pada bulan itu, lalu dikalikan jumlah hari periode yang sedang dilihat. Contoh: Rp1.550.000 pada Desember (31 hari) menjadi Rp50.000 per hari.
+- Hasilnya dipakai **hanya untuk perkiraan laba** di menu Analisis sebagai `Perkiraan laba setelah biaya rutin`. Laba usaha biasa tetap ditampilkan apa adanya.
+- Biaya rutin **tidak pernah** masuk ke tabel `expenses`, tidak mengubah buku kas, dan **tidak mengurangi saldo berjalan** maupun saldo mingguan.
+- Setiap biaya punya bulan mulai, bulan selesai (boleh kosong berarti terus berjalan), dan tanda aktif. Biaya di luar rentang berlaku tidak dihitung.
+
+### Pencegahan hitung dobel
+
+- Sebelum dihitung, nama biaya rutin dicocokkan dengan keterangan belanja pada periode yang sama, termasuk hasil pemecahan kategori seperti `Belanja (listrik)`.
+- Bila cocok, biaya rutin itu **dilewati** dan diberi keterangan `sudah ada di Belanja`, lalu nominalnya dilaporkan sebagai bagian yang dilewati supaya tidak dihitung dua kali.
+- Biaya nonaktif juga dilaporkan sebagai dilewati, dengan keterangan `tidak aktif`.
+
+### Susunan database tahap B
+
+- Tabel baru `routine_costs (id, name, amount, start_month, end_month, active, note)`; `schema_version` menjadi `"4"`.
+- Tabel dan aturan perhitungan lama tidak diubah. `initialize_database` memakai `CREATE TABLE IF NOT EXISTS`, sehingga database lama (termasuk yang masih `schema_version` `"2"` atau `"3"`) otomatis mendapat tabel baru tanpa kehilangan data.
+
 ## Kebutuhan tambahan
 
 - Kerjakan dan jelaskan pengujian tahap demi tahap, lalu tunggu persetujuan sebelum melanjutkan tahap berikutnya.
@@ -136,7 +157,7 @@ Membuat dashboard rekap harian yang mudah digunakan pemilik laundry, menggunakan
 7. Tambahkan ekspor Excel dan backup database manual beserta petunjuk pemulihan. — dikerjakan, menunggu persetujuan.
 8. Tambahkan fitur lanjutan dalam tiga tahap pada cabang `fitur-tambahan`:
    - **Tahap A** — cocokkan kas, backup otomatis ke Google Drive, dan pengingat tanggal. — dikerjakan, menunggu persetujuan.
-   - **Tahap B** — biaya rutin bulanan yang dibagi per hari untuk perkiraan laba. — belum dikerjakan.
+   - **Tahap B** — biaya rutin bulanan yang dibagi per hari untuk perkiraan laba. — dikerjakan, menunggu persetujuan.
    - **Tahap C** — slip gaji mingguan, tanda sudah dibayar, kasbon, dan ringkasan mingguan siap disalin ke WhatsApp. — belum dikerjakan.
 
-**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan; impor Excel tahap 6 sudah diuji pemilik; tampilan rekap tahap 5 dan ekspor serta backup tahap 7 dikerjakan dan menunggu persetujuan; menu Analisis (hanya membaca) dikerjakan dan menunggu persetujuan; fitur tambahan tahap A dikerjakan dan menunggu persetujuan; tahap B dan C belum dikerjakan.**
+**Status: tahap 3 selesai; tahap 4 dikerjakan dan menunggu persetujuan; impor Excel tahap 6 sudah diuji pemilik; tampilan rekap tahap 5 dan ekspor serta backup tahap 7 dikerjakan dan menunggu persetujuan; menu Analisis (hanya membaca) dikerjakan dan menunggu persetujuan; fitur tambahan tahap A sudah disetujui pemilik; tahap B dikerjakan dan menunggu persetujuan; tahap C belum dikerjakan.**

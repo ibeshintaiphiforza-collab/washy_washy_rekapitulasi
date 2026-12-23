@@ -57,9 +57,22 @@ def initialize_database(path: Path = DATABASE_PATH) -> None:
                 note TEXT NOT NULL DEFAULT ''
             );
         """)
+        # Tahap B: biaya rutin bulanan. Hanya dipakai untuk perkiraan laba di
+        # menu Analisis, tidak pernah mengurangi saldo kas.
+        connection.executescript("""
+            CREATE TABLE IF NOT EXISTS routine_costs (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                amount INTEGER NOT NULL CHECK(amount > 0),
+                start_month TEXT NOT NULL,
+                end_month TEXT NOT NULL DEFAULT '',
+                active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+                note TEXT NOT NULL DEFAULT ''
+            );
+        """)
         connection.execute(
             "INSERT OR REPLACE INTO app_metadata (key, value) VALUES (?, ?)",
-            ("schema_version", "3"),
+            ("schema_version", "4"),
         )
 
 
@@ -165,3 +178,49 @@ def save_day_note(date: str, closed: bool, note: str = "", path: Path = DATABASE
             "ON CONFLICT(date) DO UPDATE SET closed=excluded.closed, note=excluded.note",
             (date, int(bool(closed)), note.strip()),
         )
+
+
+def save_routine_cost(name: str, amount: int, start_month: str, end_month: str = "",
+                      active: bool = True, note: str = "", cost_id: int | None = None,
+                      path: Path = DATABASE_PATH) -> int:
+    """Simpan satu biaya rutin bulanan.
+
+    Biaya rutin tidak pernah menyentuh tabel omzet maupun saldo kas; hanya
+    menjadi bahan perkiraan laba di menu Analisis.
+    """
+    name = name.strip()
+    start_month = (start_month or "").strip()
+    end_month = (end_month or "").strip()
+    if not name:
+        raise ValueError("Nama biaya rutin wajib diisi.")
+    if amount <= 0:
+        raise ValueError("Nominal biaya rutin harus lebih besar dari nol.")
+    if len(start_month) != 7 or start_month[4] != "-":
+        raise ValueError("Bulan mulai harus dalam bentuk YYYY-MM.")
+    if end_month and (len(end_month) != 7 or end_month[4] != "-"):
+        raise ValueError("Bulan selesai harus dalam bentuk YYYY-MM.")
+    if end_month and end_month < start_month:
+        raise ValueError("Bulan selesai tidak boleh lebih awal daripada bulan mulai.")
+    with closing(connect(path)) as connection, connection:
+        if cost_id is None:
+            cursor = connection.execute(
+                "INSERT INTO routine_costs (name, amount, start_month, end_month, active, note) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (name, int(amount), start_month, end_month, int(bool(active)), note.strip()),
+            )
+            return int(cursor.lastrowid)
+        result = connection.execute(
+            "UPDATE routine_costs SET name=?, amount=?, start_month=?, end_month=?, active=?, note=? WHERE id=?",
+            (name, int(amount), start_month, end_month, int(bool(active)), note.strip(), int(cost_id)),
+        )
+        if result.rowcount != 1:
+            raise ValueError("Biaya rutin tidak ditemukan.")
+        return int(cost_id)
+
+
+def delete_routine_cost(cost_id: int, path: Path = DATABASE_PATH) -> None:
+    """Hapus satu biaya rutin; data harian dan saldo tidak ikut berubah."""
+    with closing(connect(path)) as connection, connection:
+        result = connection.execute("DELETE FROM routine_costs WHERE id=?", (int(cost_id),))
+        if result.rowcount != 1:
+            raise ValueError("Biaya rutin tidak ditemukan.")

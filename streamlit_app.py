@@ -9,6 +9,7 @@ from analysis import (
     all_days,
     busiest_day,
     compare,
+    estimate_profit,
     expense_by_category,
     expense_rows,
     expenses_in_period,
@@ -28,6 +29,7 @@ from analysis import (
 )
 from database import DATABASE_PATH, employees, initialize_database, load_day, save_day, save_employee
 from database import cash_counts, delete_cash_count, save_cash_count, save_day_note
+from database import delete_routine_cost, save_routine_cost
 from excel_import import WARNING, apply_import, build_preview, read_workbook
 from expense_categories import CHOICES as BELANJA_CHOICES, CUSTOM as BELANJA_CUSTOM
 from expense_categories import join_category, split_category
@@ -52,6 +54,15 @@ from auto_backup import (
 )
 from cash_match import compare as compare_cash, expected_cash, history_rows, status_text, unbooked_transfer
 from day_reminder import closed_dates, missing_dates, reminder_text
+from routine_cost import (
+    SUGGESTIONS as ROUTINE_SUGGESTIONS,
+    daily_rows as routine_daily_rows,
+    estimate as routine_estimate,
+    load_costs as load_routine_costs,
+    month_end,
+    month_key,
+    month_start,
+)
 
 st.set_page_config(
     page_title="Washy Washy Laundry",
@@ -63,6 +74,7 @@ MENU = [
     ("Rekap", ":material/insights:"),
     ("Analisis", ":material/query_stats:"),
     ("Cocokkan kas", ":material/account_balance_wallet:"),
+    ("Biaya rutin", ":material/event_repeat:"),
     ("Input harian", ":material/edit_note:"),
     ("Karyawan", ":material/group:"),
     ("Impor Excel", ":material/upload_file:"),
@@ -520,6 +532,144 @@ if page == "Cocokkan kas":
     st.stop()
 
 
+if page == "Biaya rutin":
+    st.header("Biaya rutin bulanan")
+    st.caption(
+        "Sewa, air, detergen, cicilan, dan biaya sejenis yang dibayar per bulan. "
+        "Nominalnya dibagi rata ke setiap hari pada bulan itu, lalu dipakai untuk **perkiraan laba** "
+        "di menu Analisis. Biaya rutin **tidak mengurangi saldo kas** dan tidak mengubah buku kas."
+    )
+
+    costs = load_routine_costs()
+    all_expenses = expense_rows()
+
+    with st.expander("Tambah biaya rutin baru", expanded=not costs):
+        with st.form("routine-new"):
+            name = st.text_input(
+                "Nama biaya",
+                placeholder="Contoh: Sewa tempat",
+                help="Pilihan cepat: " + ", ".join(ROUTINE_SUGGESTIONS),
+            )
+            amount = st.number_input("Nominal per bulan (Rp)", min_value=1, step=10000, value=500000)
+            start_month = st.text_input("Mulai berlaku (YYYY-MM)", value=month_key(date.today()))
+            end_month = st.text_input("Selesai (YYYY-MM, kosongkan bila terus berjalan)", value="")
+            note = st.text_input("Catatan (opsional)", placeholder="Contoh: dibayar tiap tanggal 5")
+            if st.form_submit_button("Tambah biaya rutin", type="primary"):
+                try:
+                    save_routine_cost(name, int(amount), start_month, end_month, True, note)
+                    st.success("Biaya rutin ditambahkan.")
+                    st.rerun()
+                except (ValueError, sqlite3.Error) as exc:
+                    st.error(f"Tidak dapat menyimpan: {exc}")
+
+    if not costs:
+        st.info(
+            "Belum ada biaya rutin. Selama belum ada, perkiraan laba di menu Analisis tetap memakai "
+            "belanja yang sudah tercatat saja."
+        )
+        st.stop()
+
+    today = date.today()
+    st.subheader("1. Perkiraan untuk bulan ini")
+    this_month = month_key(today)
+    month_start_date = month_start(this_month)
+    month_end_date = month_end(this_month)
+    month_estimate = routine_estimate(costs, all_expenses, month_start_date, month_end_date)
+    _metrics(
+        [
+            ("Jumlah hari bulan ini", f"{month_estimate['days']} hari"),
+            ("Dipakai untuk perkiraan", rupiah(month_estimate["total"])),
+            ("Dilewati (sudah di Belanja)", rupiah(month_estimate["skipped"])),
+        ],
+        columns=3,
+    )
+    st.caption(f"Perhitungan untuk bulan {this_month}.")
+
+    st.subheader("2. Rincian biaya rutin")
+    detail_rows = []
+    for cost in costs:
+        share = routine_estimate([cost], all_expenses, month_start_date, month_end_date)
+        item = share["details"][0] if share["details"] else None
+        detail_rows.append(
+            {
+                "Nama": cost["name"],
+                "Per bulan": rupiah(cost["amount"]),
+                "Per hari": rupiah(item["per_day"]) if item else "—",
+                "Mulai": cost["start_month"],
+                "Selesai": cost["end_month"] or "terus berjalan",
+                "Status": "aktif" if cost["active"] else "nonaktif",
+                "Catatan": cost["note"],
+            }
+        )
+    st.dataframe(detail_rows, hide_index=True)
+
+    st.subheader("3. Cegah dobel dengan Belanja")
+    st.caption(
+        "Bila nama biaya rutin sudah muncul di belanja pada periode yang sama, biaya itu otomatis "
+        "dilewati supaya tidak dihitung dua kali. Contoh: sewa yang sudah dicatat di Belanja tidak "
+        "ditambahkan lagi dari daftar biaya rutin."
+    )
+    doubled = [item for item in month_estimate["details"] if item["status"] == "sudah ada di Belanja"]
+    if doubled:
+        st.warning(
+            "Dilewati bulan ini: "
+            + ", ".join(f'{item["name"]} ({rupiah(item["amount"])})' for item in doubled)
+        )
+    else:
+        st.success("Tidak ada biaya rutin yang bentrok dengan catatan Belanja bulan ini.")
+
+    st.subheader("4. Ubah atau hapus")
+    options = {cost["id"]: f'{cost["name"]} — {rupiah(cost["amount"])} per bulan' for cost in costs}
+    chosen = st.selectbox("Pilih biaya rutin", [None, *options], format_func=lambda v: options.get(v, "Pilih biaya rutin"))
+    person = next((cost for cost in costs if cost["id"] == chosen), None)
+    if person is not None:
+        with st.form("routine-edit"):
+            edit_name = st.text_input("Nama biaya", value=person["name"])
+            edit_amount = st.number_input(
+                "Nominal per bulan (Rp)", min_value=1, step=10000, value=int(person["amount"])
+            )
+            edit_start = st.text_input("Mulai berlaku (YYYY-MM)", value=person["start_month"])
+            edit_end = st.text_input("Selesai (YYYY-MM)", value=person["end_month"])
+            edit_active = st.checkbox("Aktif dihitung", value=person["active"])
+            edit_note = st.text_input("Catatan", value=person["note"])
+            cols = st.columns(2)
+            with cols[0]:
+                save_clicked = st.form_submit_button("Simpan perubahan", type="primary", width="stretch")
+            with cols[1]:
+                delete_clicked = st.form_submit_button("Hapus biaya ini", width="stretch")
+        if save_clicked:
+            try:
+                save_routine_cost(edit_name, int(edit_amount), edit_start, edit_end, edit_active,
+                                  edit_note, person["id"])
+                st.success("Biaya rutin diperbarui.")
+                st.rerun()
+            except (ValueError, sqlite3.Error) as exc:
+                st.error(f"Tidak dapat menyimpan: {exc}")
+        if delete_clicked:
+            try:
+                delete_routine_cost(person["id"])
+                st.success("Biaya rutin dihapus.")
+                st.rerun()
+            except (ValueError, sqlite3.Error) as exc:
+                st.error(f"Tidak dapat menghapus: {exc}")
+
+    st.subheader("5. Bagian per hari")
+    st.caption("Bagian biaya rutin untuk setiap hari pada bulan ini, dipakai Analisis sebagai perkiraan.")
+    daily = routine_daily_rows(costs, all_expenses, month_start_date, month_end_date)
+    st.dataframe(
+        [
+            {"Tanggal": human_date(row["date"]), "Biaya rutin per hari": rupiah(row["amount"])}
+            for row in daily
+        ],
+        hide_index=True,
+    )
+    st.caption(
+        "Biaya rutin tidak pernah masuk ke tabel omzet, belanja, atau buku kas. "
+        "Menu Rekap dan saldo berjalan tetap sama seperti sebelumnya."
+    )
+    st.stop()
+
+
 def _analysis_chart(days: list[dict]) -> None:
     """Grafik batang interaktif omzet dan pengeluaran harian pada periode analisis."""
     if not days:
@@ -624,9 +774,11 @@ if page == "Analisis":
     busiest = busiest_day(selected)
     quietest = quietest_day(selected)
     losses = loss_days(selected)
+    period_expenses = expenses_in_period(expense_rows(), start, end)
+    routine = routine_estimate(load_routine_costs(), period_expenses, start, end)
 
     st.subheader("Ringkasan")
-    for line in narrative(summary, comparison, selected, busiest, quietest, losses):
+    for line in narrative(summary, comparison, selected, busiest, quietest, losses, routine):
         st.markdown(f"- {line}")
 
     if not selected:
@@ -659,6 +811,49 @@ if page == "Analisis":
         f"Pada periode ini transfer yang sudah dibukukan {rupiah(summary['booked_transfer'])} dan yang "
         f"belum dibukukan {rupiah(summary['unbooked_transfer'])}."
     )
+
+    st.subheader("Perkiraan laba setelah biaya rutin bulanan")
+    st.caption(
+        "Sewa, air, detergen, dan cicilan dibagi rata per hari pada bulan berjalan, lalu dijumlahkan "
+        "untuk periode ini. Ini **hanya perkiraan untuk analisis** dan **tidak mengurangi saldo kas**; "
+        "saldo berjalan di menu Rekap tetap mengikuti aturan pembukuan tahap 4."
+    )
+    if not routine["details"]:
+        st.info(
+            "Belum ada biaya rutin yang berlaku pada periode ini. Isi daftarnya di menu Biaya rutin "
+            "bila ingin perkiraan laba yang lebih lengkap."
+        )
+    else:
+        profit = estimate_profit(summary, routine)
+        _metrics(
+            [
+                ("Laba usaha (tanpa biaya rutin)", rupiah(profit["laba"])),
+                ("Biaya rutin periode ini", rupiah(profit["routine"])),
+                ("Perkiraan laba setelah biaya rutin", rupiah(profit["after"])),
+                ("Perkiraan laba atas omzet", percent(profit["after_percent"])),
+            ],
+            columns=2,
+        )
+        st.dataframe(
+            [
+                {
+                    "Biaya rutin": item["name"],
+                    "Per bulan": rupiah(item["monthly"]),
+                    "Bagian periode ini": rupiah(item["amount"]),
+                    "Perhitungan": item["status"],
+                }
+                for item in routine["details"]
+            ],
+            hide_index=True,
+        )
+        if routine["skipped"]:
+            st.warning(
+                f"{rupiah(routine['skipped'])} dari biaya rutin dilewati karena sudah tercatat di Belanja "
+                "pada periode yang sama, supaya tidak dihitung dua kali."
+            )
+        st.caption(
+            "Biaya rutin tidak pernah ditambahkan ke tabel belanja atau buku kas, jadi saldo tidak berubah."
+        )
 
     st.subheader("Perbandingan dengan periode sebelumnya")
     st.caption(
@@ -707,7 +902,6 @@ if page == "Analisis":
     st.caption(f"Periode ini memuat {summary['days']} hari data.")
 
     st.subheader("Belanja per kategori")
-    period_expenses = expenses_in_period(expense_rows(), start, end)
     categories = expense_by_category(period_expenses)
     if categories:
         st.dataframe(

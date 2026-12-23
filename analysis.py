@@ -141,6 +141,21 @@ def summarise(days: list[dict]) -> dict:
     }
 
 
+def estimate_profit(summary: dict, routine: dict | None) -> dict:
+    """Perkiraan laba setelah biaya rutin bulanan.
+
+    Biaya rutin hanya untuk analisis: saldo kas dan buku kas tidak berubah.
+    """
+    total = 0 if routine is None else int(routine["total"])
+    after = summary["laba"] - total
+    return {
+        "laba": summary["laba"],
+        "routine": total,
+        "after": after,
+        "after_percent": _percent(after, summary["omzet"]),
+    }
+
+
 def _change(now: int, before: int) -> dict:
     difference = now - before
     if difference > 0:
@@ -238,7 +253,8 @@ def expenses_in_period(rows: list[dict], start: date, end: date) -> list[dict]:
 
 
 def narrative(summary: dict, comparison: dict | None, days: list[dict],
-              busiest: dict | None, quietest: dict | None, losses: list[dict]) -> list[str]:
+              busiest: dict | None, quietest: dict | None, losses: list[dict],
+              routine: dict | None = None) -> list[str]:
     """Ringkasan singkat dalam kalimat sederhana untuk ditampilkan di bagian atas."""
     if not summary["days"]:
         return ["Belum ada data pada periode ini, jadi belum ada yang bisa dianalisis."]
@@ -257,6 +273,14 @@ def narrative(summary: dict, comparison: dict | None, days: list[dict],
         lines.append(
             f"Laba usaha {rupiah(summary['laba'])} ({percent(summary['laba_percent'])} dari omzet), "
             "jadi pengeluaran periode ini lebih besar daripada pemasukan."
+        )
+
+    if routine and routine["total"]:
+        after = summary["laba"] - routine["total"]
+        lines.append(
+            f"Setelah diperhitungkan biaya rutin bulanan {rupiah(routine['total'])} "
+            f"(sewa, air, detergen, cicilan dan sejenisnya), perkiraan laba menjadi {rupiah(after)}. "
+            "Biaya rutin ini hanya perkiraan untuk analisis dan tidak mengurangi saldo kas."
         )
 
     if comparison is None:

@@ -77,6 +77,24 @@ Perilaku impor:
 - Setiap kali data harian disimpan, aplikasi menyalin database ke folder Google Drive pilihan pemilik dan menyimpan **30 backup terakhir**.
 - Folder bawaan adalah `G:\My Drive\Washy Washy Backup`. Folder itu dibuat otomatis bila folder induknya sudah ada; bila gagal, aplikasi menampilkan peringatan dan **data tetap tersimpan**.
 - Pengaturan aktif/mati, folder, dan jumlah backup yang disimpan diubah dari halaman **Pengingat**. Tombol **Buat backup sekarang** menjalankan backup manual kapan saja.
-- Susunan database bertambah tabel `cash_counts` dan `day_notes`, dan `schema_version` menjadi `"3"`. Tabel lama serta aturan perhitungan tidak diubah, dan database lama otomatis mendapat tabel baru tanpa kehilangan data.
+- Susunan database bertambah tabel `cash_counts` dan `day_notes`, dan `schema_version` menjadi `"3"`; tahap B menambah tabel `routine_costs` dan menaikkan `schema_version` menjadi `"4"`. Tabel lama serta aturan perhitungan tidak diubah, dan database lama otomatis mendapat tabel baru tanpa kehilangan data.
 
-Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, aturan impor Excel, perhitungan menu Analisis, serta fitur tambahan tahap A (pencocokan kas, backup otomatis, dan pengingat tanggal). File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.
+### Menu Biaya rutin
+
+- Untuk biaya yang dibayar per bulan seperti sewa, air, detergen, dan cicilan. Isi nama, nominal per bulan, bulan mulai, dan bulan selesai (boleh dikosongkan bila terus berjalan).
+- Nominal dibagi rata ke setiap hari pada bulan itu. Contoh: Rp1.550.000 pada Desember (31 hari) menjadi Rp50.000 per hari.
+- Halaman ini menampilkan perkiraan bulan ini, rincian tiap biaya beserta bagian per hari, peringatan bila ada biaya yang bentrok dengan catatan Belanja, dan daftar bagian per hari.
+- Biaya rutin hanya dipakai untuk **perkiraan laba** di menu **Analisis**. Biaya rutin **tidak mengurangi saldo kas**, tidak masuk ke tabel belanja, dan tidak mengubah aturan perhitungan tahap 4.
+- Bila nama biaya rutin sudah muncul di catatan Belanja pada periode yang sama, biaya itu otomatis dilewati supaya tidak dihitung dua kali.
+
+### Perkiraan laba di menu Analisis
+
+- Bagian **Perkiraan laba setelah biaya rutin bulanan** menampilkan laba usaha, biaya rutin periode itu, perkiraan laba setelah biaya rutin, dan persentasenya terhadap omzet.
+- Tabel rincian menunjukkan nominal per bulan, bagian untuk periode yang dipilih, dan alasan sebuah biaya dihitung atau dilewati.
+- Ringkasan singkat di bagian atas juga menyebut perkiraan setelah biaya rutin, lengkap dengan keterangan bahwa biaya rutin hanya perkiraan analisis dan tidak mengurangi saldo kas.
+
+### Susunan database tahap B
+
+- Tabel baru `routine_costs`; `schema_version` menjadi `"4"`. Tabel lama dan aturan perhitungan tidak diubah, dan database lama otomatis mendapat tabel baru tanpa kehilangan data.
+
+Jalankan `python -m unittest test_database` untuk menguji penyimpanan, inisialisasi ulang, perhitungan gaji/buku kas, ringkasan mingguan, ekspor Excel, backup, aturan impor Excel, perhitungan menu Analisis, fitur tambahan tahap A (pencocokan kas, backup otomatis, dan pengingat tanggal), serta fitur tambahan tahap B (biaya rutin bulanan dan perkiraan laba di menu Analisis). File Excel, database, dan berkas rahasia diabaikan oleh Git; `.gitignore` tidak melindungi file yang sudah terlanjur terlacak dan bukan pengganti backup atau pengamanan akses.

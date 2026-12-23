@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 from contextlib import closing
+from decimal import Decimal
 from io import BytesIO
 import unittest
 from datetime import date, datetime, time
@@ -12,6 +13,7 @@ from analysis import (
     all_days,
     busiest_day,
     compare,
+    estimate_profit,
     expense_by_category,
     expense_rows,
     expenses_in_period,
@@ -50,6 +52,7 @@ from database import (
     cash_counts,
     day_notes,
     delete_cash_count,
+    delete_routine_cost,
     employees,
     initialize_database,
     load_day,
@@ -57,6 +60,7 @@ from database import (
     save_day,
     save_day_note,
     save_employee,
+    save_routine_cost,
 )
 from day_reminder import closed_dates, missing_dates, reminder_text
 from excel_import import DEFAULT_HOURLY_RATE, apply_import, build_preview, read_workbook
@@ -77,6 +81,20 @@ from finance import (
     worked_minutes,
 )
 from report_export import backup_database, build_workbook
+from routine_cost import (
+    already_recorded,
+    covers,
+    daily_rows as routine_daily_rows,
+    daily_share,
+    days_in_month,
+    estimate as routine_estimate,
+    load_costs as load_routine_costs,
+    month_end,
+    month_key,
+    month_span,
+    month_start,
+    period_amount,
+)
 
 
 def _build_workbook(path: Path) -> None:
@@ -253,7 +271,7 @@ class DatabaseTests(unittest.TestCase):
             initialize_database(path)
             with closing(sqlite3.connect(path)) as connection:
                 values = dict(connection.execute("SELECT key, value FROM app_metadata"))
-            self.assertEqual(values, {"schema_version": "3", "test": "tersimpan"})
+            self.assertEqual(values, {"schema_version": "4", "test": "tersimpan"})
 
     def test_daily_entry_retains_rate_and_replaces_expenses(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -449,7 +467,7 @@ class ExportTests(unittest.TestCase):
         with closing(sqlite3.connect(target)) as connection:
             self.assertEqual(
                 connection.execute("SELECT value FROM app_metadata WHERE key='schema_version'").fetchone()[0],
-                "3",
+                "4",
             )
 
 
@@ -751,7 +769,7 @@ class StageAAutoBackupTests(unittest.TestCase):
         self.assertTrue(target.exists())
         self.assertEqual(target.parent, self.drive)
         with closing(sqlite3.connect(target)) as connection:
-            self.assertEqual(dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"], "3")
+            self.assertEqual(dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"], "4")
 
     def test_backup_keeps_only_the_newest_files(self):
         self.drive.mkdir(parents=True, exist_ok=True)
@@ -845,8 +863,8 @@ class StageASchemaTests(unittest.TestCase):
                 version = dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"]
                 entries = connection.execute("SELECT COUNT(*) FROM daily_entries").fetchone()[0]
                 expenses = connection.execute("SELECT COUNT(*) FROM expenses").fetchone()[0]
-            self.assertTrue({"cash_counts", "day_notes"} <= tables)
-            self.assertEqual(version, "3")
+            self.assertTrue({"cash_counts", "day_notes", "routine_costs"} <= tables)
+            self.assertEqual(version, "4")
             self.assertEqual((entries, expenses), (1, 1))
 
     def test_old_database_without_the_new_tables_still_upgrades(self):
@@ -864,9 +882,182 @@ class StageASchemaTests(unittest.TestCase):
                 tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 version = dict(connection.execute("SELECT key, value FROM app_metadata"))["schema_version"]
                 cash = connection.execute("SELECT cash FROM daily_entries").fetchone()[0]
-            self.assertTrue({"cash_counts", "day_notes"} <= tables)
-            self.assertEqual(version, "3")
+            self.assertTrue({"cash_counts", "day_notes", "routine_costs"} <= tables)
+            self.assertEqual(version, "4")
             self.assertEqual(cash, 1000)
+
+
+class StageBRoutineCostTests(unittest.TestCase):
+    """Tahap B fitur 4: biaya rutin bulanan dibagi per hari untuk perkiraan laba."""
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self._directory.cleanup)
+        self.path = Path(self._directory.name) / "data.sqlite3"
+        initialize_database(self.path)
+
+    def test_month_helpers(self):
+        self.assertEqual(month_key(date(2026, 12, 22)), "2026-12")
+        self.assertEqual(month_start("2026-12"), date(2026, 12, 1))
+        self.assertEqual(month_end("2026-12"), date(2026, 12, 31))
+        self.assertEqual(month_end("2026-02"), date(2026, 2, 28))
+        self.assertEqual(days_in_month("2026-12"), 31)
+        self.assertEqual(days_in_month("2028-02"), 29)
+        self.assertEqual(month_span("2026-11", "2027-02"), ["2026-11", "2026-12", "2027-01", "2027-02"])
+        self.assertEqual(month_span("2026-12", ""), [])
+
+    def test_daily_share_uses_the_days_of_that_month(self):
+        self.assertEqual(daily_share(310000, "2026-12"), Decimal(10000))
+        self.assertEqual(daily_share(310000, "2026-11"), Decimal(310000) / Decimal(30))
+
+    def test_active_window_is_respected(self):
+        cost = {"name": "Sewa", "amount": 310000, "start_month": "2026-12", "end_month": "", "active": True}
+        self.assertTrue(covers(cost, "2026-12"))
+        self.assertTrue(covers(cost, "2027-05"))
+        self.assertFalse(covers(cost, "2026-11"))
+        ended = dict(cost, end_month="2027-01")
+        self.assertTrue(covers(ended, "2027-01"))
+        self.assertFalse(covers(ended, "2027-02"))
+        self.assertFalse(covers(dict(cost, active=False), "2026-12"))
+
+    def test_period_amount_is_clipped_to_the_period_and_the_month(self):
+        cost = {"name": "Sewa", "amount": 310000, "start_month": "2026-12", "end_month": "", "active": True}
+        self.assertEqual(period_amount(cost, date(2026, 12, 1), date(2026, 12, 31)), Decimal(310000))
+        self.assertEqual(period_amount(cost, date(2026, 12, 1), date(2026, 12, 10)), Decimal(100000))
+        self.assertEqual(period_amount(cost, date(2026, 12, 25), date(2026, 12, 31)), Decimal(70000))
+        self.assertEqual(period_amount(cost, date(2026, 11, 1), date(2026, 11, 30)), Decimal(0))
+
+    def test_period_amount_spans_two_months(self):
+        cost = {"name": "Sewa", "amount": 310000, "start_month": "2026-12", "end_month": "", "active": True}
+        total = period_amount(cost, date(2026, 12, 29), date(2027, 1, 3))
+        self.assertEqual(total, Decimal(30000) + Decimal(310000) / Decimal(31) * 3)
+
+    def test_estimate_separates_counted_and_skipped(self):
+        save_routine_cost("Sewa", 310000, "2026-12", path=self.path)
+        save_routine_cost("Detergen", 62000, "2026-12", path=self.path)
+        costs = load_routine_costs(self.path)
+        result = routine_estimate(costs, [], date(2026, 12, 1), date(2026, 12, 31))
+        self.assertEqual(result["total"], 372000)
+        self.assertEqual(result["skipped"], 0)
+        self.assertEqual(result["days"], 31)
+        self.assertEqual([item["name"] for item in result["details"]], ["Detergen", "Sewa"])
+        self.assertTrue(all(item["counted"] for item in result["details"]))
+
+    def test_estimate_reports_a_daily_share(self):
+        save_routine_cost("Sewa", 310000, "2026-12", path=self.path)
+        result = routine_estimate(load_routine_costs(self.path), [], date(2026, 12, 1), date(2026, 12, 31))
+        self.assertEqual(result["details"][0]["per_day"], 10000)
+
+    def test_cost_already_recorded_in_belanja_is_skipped(self):
+        save_routine_cost("Sewa", 310000, "2026-12", path=self.path)
+        rows = [{"date": "2026-12-05", "description": "Sewa tempat", "amount": 310000}]
+        costs = load_routine_costs(self.path)
+        self.assertTrue(already_recorded(costs[0], rows))
+        result = routine_estimate(costs, rows, date(2026, 12, 1), date(2026, 12, 31))
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["skipped"], 310000)
+        self.assertEqual(result["details"][0]["status"], "sudah ada di Belanja")
+        self.assertFalse(result["details"][0]["counted"])
+
+    def test_listrik_alias_in_belanja_prevents_double_counting(self):
+        save_routine_cost("Listrik", 155000, "2026-12", path=self.path)
+        rows = [{"date": "2026-12-03", "description": "Belanja (listrik)", "amount": 155000}]
+        result = routine_estimate(load_routine_costs(self.path), rows, date(2026, 12, 1), date(2026, 12, 31))
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["skipped"], 155000)
+
+    def test_unrelated_belanja_does_not_skip_a_cost(self):
+        save_routine_cost("Sewa", 310000, "2026-12", path=self.path)
+        rows = [{"date": "2026-12-03", "description": "Belanja (makan)", "amount": 50000}]
+        result = routine_estimate(load_routine_costs(self.path), rows, date(2026, 12, 1), date(2026, 12, 31))
+        self.assertEqual(result["total"], 310000)
+        self.assertEqual(result["skipped"], 0)
+
+    def test_inactive_cost_is_listed_but_not_counted(self):
+        save_routine_cost("Cicilan", 300000, "2026-12", active=False, path=self.path)
+        result = routine_estimate(load_routine_costs(self.path), [], date(2026, 12, 1), date(2026, 12, 31))
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["skipped"], 300000)
+        self.assertEqual(result["details"][0]["status"], "tidak aktif")
+
+    def test_cost_outside_the_period_is_not_listed(self):
+        save_routine_cost("Sewa", 310000, "2026-11", end_month="2026-11", path=self.path)
+        result = routine_estimate(load_routine_costs(self.path), [], date(2026, 12, 1), date(2026, 12, 31))
+        self.assertEqual(result["details"], [])
+        self.assertEqual(result["total"], 0)
+
+    def test_daily_rows_divide_each_day(self):
+        save_routine_cost("Sewa", 310000, "2026-12", path=self.path)
+        rows = routine_daily_rows(load_routine_costs(self.path), [], date(2026, 12, 1), date(2026, 12, 3))
+        self.assertEqual(rows, [
+            {"date": "2026-12-01", "amount": 10000},
+            {"date": "2026-12-02", "amount": 10000},
+            {"date": "2026-12-03", "amount": 10000},
+        ])
+
+    def test_estimate_profit_subtracts_the_routine_costs(self):
+        summary = {"laba": 2207100, "omzet": 5994000}
+        routine = {"total": 372000}
+        profit = estimate_profit(summary, routine)
+        self.assertEqual(profit["laba"], 2207100)
+        self.assertEqual(profit["routine"], 372000)
+        self.assertEqual(profit["after"], 1835100)
+        self.assertEqual(profit["after_percent"], 1835100 / 5994000 * 100)
+        self.assertEqual(estimate_profit(summary, None)["after"], 2207100)
+
+    def test_narrative_mentions_the_routine_estimate(self):
+        summary = {"days": 1, "omzet": 100000, "wage": 0, "shopping": 0, "laba": 100000,
+                   "laba_percent": 100.0}
+        plain = narrative(summary, None, [], None, None, [])
+        self.assertFalse(any("biaya rutin" in line for line in plain))
+        lines = narrative(summary, None, [], None, None, [], {"total": 40000})
+        self.assertTrue(any("biaya rutin" in line and "Rp60.000" in line for line in lines))
+
+    def test_saving_and_deleting_a_cost(self):
+        cost_id = save_routine_cost("Sewa", 310000, "2026-12", "2027-01", True, "dibayar tiap tanggal 5",
+                                    path=self.path)
+        costs = load_routine_costs(self.path)
+        self.assertEqual(len(costs), 1)
+        self.assertEqual((costs[0]["name"], costs[0]["amount"]), ("Sewa", 310000))
+        self.assertEqual((costs[0]["start_month"], costs[0]["end_month"]), ("2026-12", "2027-01"))
+        self.assertEqual(costs[0]["note"], "dibayar tiap tanggal 5")
+        self.assertTrue(costs[0]["active"])
+        save_routine_cost("Sewa tempat", 400000, "2026-12", "", False, "", cost_id, path=self.path)
+        costs = load_routine_costs(self.path)
+        self.assertEqual(len(costs), 1)
+        self.assertEqual((costs[0]["name"], costs[0]["amount"]), ("Sewa tempat", 400000))
+        self.assertFalse(costs[0]["active"])
+        delete_routine_cost(cost_id, self.path)
+        self.assertEqual(load_routine_costs(self.path), [])
+
+    def test_invalid_costs_are_rejected(self):
+        with self.assertRaises(ValueError):
+            save_routine_cost("  ", 1000, "2026-12", path=self.path)
+        with self.assertRaises(ValueError):
+            save_routine_cost("Sewa", 0, "2026-12", path=self.path)
+        with self.assertRaises(ValueError):
+            save_routine_cost("Sewa", 1000, "12-2026", path=self.path)
+        with self.assertRaises(ValueError):
+            save_routine_cost("Sewa", 1000, "2026-12", "2026-11", path=self.path)
+        with self.assertRaises(ValueError):
+            delete_routine_cost(999, self.path)
+        with self.assertRaises(ValueError):
+            save_routine_cost("Sewa", 1000, "2026-12", cost_id=999, path=self.path)
+
+    def test_routine_costs_do_not_change_the_running_balance(self):
+        person = save_employee("Ani", 6000, True, path=self.path)
+        person = employees(self.path)[0]["id"]
+        save_day("2026-12-06", 100000, 50000, [("Sabun", 3000)],
+                 [(person, "08:00", "16:00", 6000)], self.path)
+        before = build_report(self.path)["running_balance"]
+        save_routine_cost("Sewa", 3100000, "2026-12", path=self.path)
+        routine_estimate(load_routine_costs(self.path), expense_rows(self.path),
+                         date(2026, 12, 1), date(2026, 12, 31))
+        after = build_report(self.path)["running_balance"]
+        self.assertEqual(before, after)
+        self.assertEqual(before, 100000 + 0 - 3000 - 48000)
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM expenses").fetchone()[0], 1)
 
 
 if __name__ == "__main__":
